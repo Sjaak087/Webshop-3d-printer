@@ -267,6 +267,29 @@ const normalizeColorHex = value => {
 };
 const validColorHex = value => !!normalizeColorHex(value);
 const filamentHexOf = filament => normalizeColorHex(filament?.hex) || normalizeColorHex(filament?.colorHex) || normalizeColorHex(filament?.color);
+const formatRestockDate = value => {
+  const raw = String(value || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return "";
+  const [year, month, day] = raw.split("-").map(Number);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return "";
+  return date.toLocaleDateString("nl-NL", { day: "numeric", month: "long", year: "numeric" });
+};
+const filamentRestockText = filament => {
+  if (filament?.restockUnknown === true) return "Nieuwe voorraad: datum nog niet bekend";
+  const date = formatRestockDate(filament?.restockDate);
+  return date ? `Verwacht weer op voorraad: ${date}` : "";
+};
+const productRestockSummary = product => {
+  const colorGroup = optionGroupsOf(product).find(group => group.filamentGroup);
+  if (!colorGroup) return "";
+  const notices = colorGroup.options.filter(option => option.soldOut || product?.soldOut === true).map(option => {
+    const text = filamentRestockText(option);
+    return text ? `${option.name}: ${text}` : "";
+  }).filter(Boolean);
+  if (!notices.length) return "";
+  return `<small class="product-restock-summary">${notices.map(safe).join(" · ")}</small>`;
+};
 function productColorChoices(product) {
   const seen = new Set();
   return optionGroupsOf(product).flatMap(group => (group.options || []).map(option => ({ name: option.name, hex: normalizeColorHex(option.colorHex), soldOut: !!option.soldOut, group: group.label })))
@@ -305,6 +328,7 @@ const optionGroupsOf = p => {
       options: colors.map(color => ({
         name: String(color.name || "Filamentkleur").trim(), priceDelta: 0,
         colorHex: filamentHexOf(color), filamentId: color.id,
+        restockDate: String(color.restockDate || ""), restockUnknown: color.restockUnknown === true,
         soldOut: Number(color.gramsAvailable || 0) <= 0 || (gramsNeeded > 0 && Number(color.gramsAvailable || 0) < gramsNeeded)
       }))
     });
@@ -924,7 +948,7 @@ function renderProducts() {
     return `<article class="product-card ${out ? "sold-out" : ""}">
       <a class="product-open" href="${safe(productPageUrl(p.id))}" data-open="${safe(p.id)}" aria-label="Bekijk ${safe(p.title)}">
         <div class="product-image">${image ? `<div class="product-image-loader" role="status" aria-label="Product wordt geladen"><div class="a1-loader"><div class="a1-loader-scene"><div class="a1-loader-brand"><span class="a1-status-dot"></span>BAMBU LAB <b>A1 MINI</b></div>${a1MiniPrinterMarkup()}<span class="a1-loader-caption">Product wordt geprint…</span><span class="a1-loader-subline">Printkop beweegt · laag voor laag</span></div></div></div><img class="product-image-source" loading="lazy" decoding="async" src="${safe(image)}" alt="${safe(p.title)}">` : `<span class="product-placeholder"><i data-lucide="box"></i></span>`}${out ? `<span class="sold-badge">Uitverkocht</span>` : ""}${productIsNew(p) ? `<span class="status-pill product-new-badge">NIEUW</span>` : ""}${productIsBestseller(p) ? `<span class="status-pill bestseller-badge">BESTSELLER</span>` : ""}${images.length > 1 ? `<span class="image-count"><i data-lucide="images"></i> ${images.length}</span>` : ""}</div>
-        <div class="product-info"><h3>${safe(p.title)}</h3>${categoryLabel(p.categoryId) ? `<span class="product-category-chip">${safe(categoryLabel(p.categoryId))}</span>` : ""}${productRatingSummary(p.id)}<strong>${money(p.price)}</strong>${groups.length ? `<small class="product-options-hint">${groups.length} ${groups.length === 1 ? "keuze" : "keuzes"} mogelijk</small>` : ""}</div>
+        <div class="product-info"><h3>${safe(p.title)}</h3>${categoryLabel(p.categoryId) ? `<span class="product-category-chip">${safe(categoryLabel(p.categoryId))}</span>` : ""}${productRatingSummary(p.id)}<strong>${money(p.price)}</strong>${groups.length ? `<small class="product-options-hint">${groups.length} ${groups.length === 1 ? "keuze" : "keuzes"} mogelijk</small>` : ""}${productRestockSummary(p)}</div>
       </a>
       <button type="button" class="product-favorite ${state.favoriteIds.has(p.id) ? "is-favorite" : ""}" data-favorite="${safe(p.id)}" aria-label="${state.favoriteIds.has(p.id) ? "Verwijder uit favorieten" : "Voeg toe aan favorieten"}" aria-pressed="${state.favoriteIds.has(p.id)}"><i data-lucide="heart"></i></button>
       ${out ? `<button class="add-small" disabled>Uitverkocht</button>` : groups.length || p.model3d ? `<button class="add-small" data-open="${safe(p.id)}">Stel samen</button>` : `<button class="add-small" data-add="${safe(p.id)}">In winkelwagen</button>`}
@@ -998,7 +1022,7 @@ function showProduct(id) {
         <p class="eyebrow">PRODUCTDETAILS</p><h2>${safe(p.title)}</h2>
         <div class="detail-price">${money(total)}</div>
         <p class="description">${safe(p.description || "Een uniek product, met zorg gemaakt. Stel hieronder jouw uitvoering samen.")}</p>
-        ${out ? `<div class="sold-note">Dit product is uitverkocht.</div>` : ""}
+        ${out ? `<div class="sold-note">Dit product is uitverkocht.${productRestockSummary(p) ? `<span class="product-restock-detail">${productRestockSummary(p)}</span>` : ""}</div>` : ""}
         ${groups.length && !out ? `<div class="option-wizard">
           <div class="option-wizard-top"><b>${safe(current.label)}</b><span>STAP ${step + 1} / ${groups.length}</span></div>
           <div class="option-progress">${groups.map((g, i) => `<span class="${i <= step ? "done" : ""}"></span>`).join("")}</div>
@@ -1006,9 +1030,11 @@ function showProduct(id) {
             ? `<div class="option-text-entry"><input id="productCustomText" type="text" maxlength="160" autocomplete="off" aria-label="${safe(current.label)}" placeholder="Typ hier je tekst…" value="${safe(currentChoice || "")}"><small>Vul de tekst in die je op dit product wilt laten zetten.</small></div>`
             : `<div class="option-choices">${(current.options || []).map((o, i) => {
                 const active = currentChoice === o.name;
+                const restockInfo = current.filamentGroup && o.soldOut ? filamentRestockText(o) : "";
                 return `<button type="button" class="option-choice ${active ? "active" : ""}" data-choice="${i}" ${o.soldOut ? "disabled" : ""}>
                   <span class="option-choice-title">${validColorHex(o.colorHex) ? `<i class="product-option-swatch" style="--option-color:${safe(normalizeColorHex(o.colorHex))}" aria-label="Kleurvoorbeeld"></i>` : ""}<b>${safe(o.name)}</b>${current.filamentGroup && o.filamentId && producibleCountForColor(state.filaments.find(f => f.id === o.filamentId), p) !== null ? `<span class="color-capacity-badge">Nog ${producibleCountForColor(state.filaments.find(f => f.id === o.filamentId), p)} te maken</span>` : ""}</span>
                   <small>${deltaText(o.priceDelta)}${o.soldOut ? " · Uitverkocht" : ""}</small>
+                  ${restockInfo ? `<small class="option-restock-info">${safe(restockInfo)}</small>` : ""}
                 </button>`;
               }).join("")}</div>`}
           <div class="option-wizard-actions">
@@ -2211,12 +2237,28 @@ function filamentTab(target) {
     const low = active.filter(item => Number(item.gramsAvailable || 0) <= Number(item.lowStockThreshold ?? 100));
     target.innerHTML = `<div class="admin-toolbar"><div><h3>Filamentbeheer</h3><p class="muted">Beheer je kleurenpalet en gramvoorraad. Actieve kleuren verschijnen automatisch bij alle gewone producten; offertes gebruiken hun eigen kleurenlijst.</p></div><div class="filament-toolbar-actions"><button type="button" class="secondary" id="downloadFilamentOverview">Download overzicht</button><span class="status-pill">${active.length} actieve kleuren</span></div></div>
       <div class="inventory-summary filament-summary"><div><small>Actieve kleuren</small><b>${active.length}</b></div><div><small>Filament op voorraad</small><b>${Math.round(totalGrams * 10) / 10} g</b></div><div><small>Lage voorraad</small><b>${low.length}</b></div></div>
-      <form id="filamentCreateForm" class="filament-create-form"><label>Naam van de kleur<input name="name" maxlength="50" required placeholder="Bijv. Mat zwart"></label><label>Kies een kleur<div class="filament-color-picker"><input name="hex" type="color" value="#222222" aria-label="Kleur kiezen"><span>Gebruik het kleurenpalet</span></div></label><label>Hoeveelheid op voorraad (gram)<input name="gramsAvailable" type="number" min="0" max="1000000" step="0.1" value="1000" required></label><label>Materiaal<select name="material"><option>PLA</option><option>PETG</option><option>ABS</option><option>TPU</option><option>Andere</option></select></label><label>Waarschuwingsgrens (gram)<input name="lowStockThreshold" type="number" min="0" max="1000000" step="1" value="100" required></label><button type="submit" class="primary">Kleur toevoegen</button></form>
+      <form id="filamentCreateForm" class="filament-create-form"><label>Naam van de kleur<input name="name" maxlength="50" required placeholder="Bijv. Mat zwart"></label><label>Kies een kleur<div class="filament-color-picker"><input name="hex" type="color" value="#222222" aria-label="Kleur kiezen"><span>Gebruik het kleurenpalet</span></div></label><label>Hoeveelheid op voorraad (gram)<input name="gramsAvailable" type="number" min="0" max="1000000" step="0.1" value="1000" required></label><label>Materiaal<select name="material"><option>PLA</option><option>PETG</option><option>ABS</option><option>TPU</option><option>Andere</option></select></label><label>Waarschuwingsgrens (gram)<input name="lowStockThreshold" type="number" min="0" max="1000000" step="1" value="100" required></label><label>Voorraadverwachting<select name="restockStatus"><option value="">Niet ingesteld</option><option value="date">Verwachte datum invullen</option><option value="unknown">Nog niet bekend</option></select></label><label>Verwachte datum<input name="restockDate" type="date" disabled></label><button type="submit" class="primary">Kleur toevoegen</button></form>
       <div class="filament-list">${filaments.length ? filaments.map(item => {
         const grams = Math.max(0, Number(item.gramsAvailable) || 0), threshold = Math.max(0, Number(item.lowStockThreshold ?? 100) || 0), isLow = item.active !== false && grams <= threshold;
-        return `<form class="filament-row ${isLow ? "is-low" : ""} ${item.active === false ? "is-inactive" : ""}" data-filament-form="${safe(item.id)}"><div class="filament-color-preview"><span style="--filament-color:${safe(filamentHexOf(item) || "#808080")}"></span></div><label>Naam<input name="name" maxlength="50" required value="${safe(item.name || "")}"></label><label>Kleurpalet<input name="hex" type="color" value="${safe(filamentHexOf(item) || "#808080")}" aria-label="${safe(item.name || "Filamentkleur")} kleur kiezen"></label><label>Voorraad (gram)<input name="gramsAvailable" type="number" min="0" max="1000000" step="0.1" value="${grams}" required></label><label>Materiaal<select name="material">${["PLA","PETG","ABS","TPU","Andere"].map(m => `<option ${String(item.material || "PLA") === m ? "selected" : ""}>${m}</option>`).join("")}</select></label><label>Waarschuw bij (gram)<input name="lowStockThreshold" type="number" min="0" max="1000000" step="1" value="${threshold}" required></label><div class="filament-row-actions"><small>${item.active === false ? "Niet zichtbaar bij producten" : isLow ? "Bijna op" : "Actief bij producten"} · ${grams} g</small><button type="submit" class="primary">Opslaan</button><button type="button" class="secondary" data-filament-toggle="${safe(item.id)}">${item.active === false ? "Activeren" : "Pauzeren"}</button><button type="button" class="remove-item" data-filament-delete="${safe(item.id)}">Verwijderen</button></div></form>`;
+        const restockStatus = item.restockUnknown === true ? "unknown" : formatRestockDate(item.restockDate) ? "date" : "";
+        const restockDate = restockStatus === "date" ? String(item.restockDate) : "";
+        return `<form class="filament-row ${isLow ? "is-low" : ""} ${item.active === false ? "is-inactive" : ""}" data-filament-form="${safe(item.id)}"><div class="filament-color-preview"><span style="--filament-color:${safe(filamentHexOf(item) || "#808080")}"></span></div><label>Naam<input name="name" maxlength="50" required value="${safe(item.name || "")}"></label><label>Kleurpalet<input name="hex" type="color" value="${safe(filamentHexOf(item) || "#808080")}" aria-label="${safe(item.name || "Filamentkleur")} kleur kiezen"></label><label>Voorraad (gram)<input name="gramsAvailable" type="number" min="0" max="1000000" step="0.1" value="${grams}" required></label><label>Materiaal<select name="material">${["PLA","PETG","ABS","TPU","Andere"].map(m => `<option ${String(item.material || "PLA") === m ? "selected" : ""}>${m}</option>`).join("")}</select></label><label>Waarschuw bij (gram)<input name="lowStockThreshold" type="number" min="0" max="1000000" step="1" value="${threshold}" required></label><div class="filament-restock-fields"><label>Voorraadverwachting<select name="restockStatus"><option value="" ${restockStatus === "" ? "selected" : ""}>Niet ingesteld</option><option value="date" ${restockStatus === "date" ? "selected" : ""}>Verwachte datum invullen</option><option value="unknown" ${restockStatus === "unknown" ? "selected" : ""}>Nog niet bekend</option></select></label><label>Verwachte datum<input name="restockDate" type="date" value="${safe(restockDate)}" ${restockStatus !== "date" ? "disabled" : ""}></label></div><div class="filament-row-actions"><small>${item.active === false ? "Niet zichtbaar bij producten" : isLow ? "Bijna op" : "Actief bij producten"} · ${grams} g</small><button type="submit" class="primary">Opslaan</button><button type="button" class="secondary" data-filament-toggle="${safe(item.id)}">${item.active === false ? "Activeren" : "Pauzeren"}</button><button type="button" class="remove-item" data-filament-delete="${safe(item.id)}">Verwijderen</button></div></form>`;
       }).join("") : `<p class="empty-state">Je hebt nog geen filamentkleuren toegevoegd. Voeg hierboven je eerste kleur toe.</p>`}</div>
-      <p class="hint filament-private-note">Het gramverbruik per product is alleen zichtbaar in Sitebeheer. Bij een bestelling wordt het opgegeven aantal gram automatisch van de gekozen kleur afgehaald. Een kleur wordt automatisch uitverkocht voor een product zodra er minder gram over is dan dat product nodig heeft.</p>`;
+      <p class="hint filament-private-note">Het gramverbruik per product is alleen zichtbaar in Sitebeheer. Bij een bestelling wordt het opgegeven aantal gram automatisch van de gekozen kleur afgehaald. Een kleur wordt automatisch uitverkocht voor een product zodra er minder gram over is dan dat product nodig heeft. Vul hierboven per kleur een verwachte aanvuldatum in of kies ‘Nog niet bekend’; deze melding verschijnt dan automatisch bij de uitverkochte kleur in de webshop.</p>`;
+    const syncRestockInputs = root => root.querySelectorAll("form").forEach(form => {
+      const status = form.querySelector('[name="restockStatus"]');
+      const date = form.querySelector('[name="restockDate"]');
+      if (!status || !date) return;
+      const sync = () => {
+        const needsDate = status.value === "date";
+        date.disabled = !needsDate;
+        date.required = needsDate;
+        if (!needsDate) date.value = "";
+      };
+      status.addEventListener("change", sync);
+      sync();
+    });
+    syncRestockInputs(target);
     const downloadButton = target.querySelector("#downloadFilamentOverview");
     if (downloadButton) downloadButton.onclick = () => {
       if (!filaments.length) return toast("Er zijn nog geen filamentkleuren om te downloaden.");
@@ -2249,27 +2291,29 @@ function filamentTab(target) {
     const createForm = target.querySelector("#filamentCreateForm");
     createForm.onsubmit = async event => {
       event.preventDefault(); const form = event.currentTarget, data = new FormData(form);
-      const name = String(data.get("name") || "").trim(), hex = String(data.get("hex") || "").toLowerCase(), gramsAvailable = Number(data.get("gramsAvailable")), lowStockThreshold = Number(data.get("lowStockThreshold")), material = String(data.get("material") || "PLA");
+      const name = String(data.get("name") || "").trim(), hex = String(data.get("hex") || "").toLowerCase(), gramsAvailable = Number(data.get("gramsAvailable")), lowStockThreshold = Number(data.get("lowStockThreshold")), material = String(data.get("material") || "PLA"), restockStatus = String(data.get("restockStatus") || ""), restockDate = String(data.get("restockDate") || "");
       if (!name || !validColorHex(hex) || !Number.isFinite(gramsAvailable) || gramsAvailable < 0 || !Number.isFinite(lowStockThreshold) || lowStockThreshold < 0) return toast("Controleer de kleurnaam, kleur en gramhoeveelheden.");
+      if (restockStatus === "date" && !formatRestockDate(restockDate)) return toast("Vul een geldige verwachte voorraaddatum in.");
       if (filaments.some(item => String(item.name).toLocaleLowerCase("nl") === name.toLocaleLowerCase("nl") && item.active !== false)) return toast("Deze filamentkleur bestaat al.");
       const id = push(ref(db, "settings/filaments")).key;
       const button = form.querySelector("button[type=submit]"); button.disabled = true;
-      try { await set(ref(db, `settings/filaments/${id}`), { name, hex, gramsAvailable: Math.round(gramsAvailable * 10) / 10, lowStockThreshold, material, active: true, createdAt: Date.now(), updatedAt: Date.now() }); toast("Filamentkleur toegevoegd. De kleur verschijnt automatisch bij producten."); }
+      try { await set(ref(db, `settings/filaments/${id}`), { name, hex, gramsAvailable: Math.round(gramsAvailable * 10) / 10, lowStockThreshold, material, restockDate: restockStatus === "date" ? restockDate : null, restockUnknown: restockStatus === "unknown", active: true, createdAt: Date.now(), updatedAt: Date.now() }); toast("Filamentkleur toegevoegd. De kleur verschijnt automatisch bij producten."); }
       catch (error) { console.error("Filamentkleur toevoegen mislukt", error); toast("Filamentkleur toevoegen mislukt. Controleer de Firebase-regels."); }
       finally { button.disabled = false; }
     };
     target.querySelectorAll("[data-filament-form]").forEach(form => {
       form.onsubmit = async event => {
         event.preventDefault(); const id = form.dataset.filamentForm, data = new FormData(form);
-        const name = String(data.get("name") || "").trim(), hex = String(data.get("hex") || "").toLowerCase(), gramsAvailable = Number(data.get("gramsAvailable")), lowStockThreshold = Number(data.get("lowStockThreshold")), material = String(data.get("material") || "PLA");
+        const name = String(data.get("name") || "").trim(), hex = String(data.get("hex") || "").toLowerCase(), gramsAvailable = Number(data.get("gramsAvailable")), lowStockThreshold = Number(data.get("lowStockThreshold")), material = String(data.get("material") || "PLA"), restockStatus = String(data.get("restockStatus") || ""), restockDate = String(data.get("restockDate") || "");
         if (!name || !validColorHex(hex) || !Number.isFinite(gramsAvailable) || gramsAvailable < 0 || !Number.isFinite(lowStockThreshold) || lowStockThreshold < 0) return toast("Controleer de ingevulde filamentgegevens.");
+        if (restockStatus === "date" && !formatRestockDate(restockDate)) return toast("Vul een geldige verwachte voorraaddatum in.");
         if (filaments.some(item => item.id !== id && String(item.name).toLocaleLowerCase("nl") === name.toLocaleLowerCase("nl") && item.active !== false)) return toast("Een andere actieve kleur heeft deze naam al.");
         const button = form.querySelector("button[type=submit]"); button.disabled = true;
         try {
           // Save only this filament's fields. The live Firebase listener can update
           // the local list while a form is being edited; avoid replacing the form
           // DOM until this save finishes so user input is not lost mid-edit.
-          await update(ref(db, `settings/filaments/${id}`), { name, hex, gramsAvailable: Math.round(gramsAvailable * 10) / 10, lowStockThreshold, material, updatedAt: Date.now() });
+          await update(ref(db, `settings/filaments/${id}`), { name, hex, gramsAvailable: Math.round(gramsAvailable * 10) / 10, lowStockThreshold, material, restockDate: restockStatus === "date" ? restockDate : null, restockUnknown: restockStatus === "unknown", updatedAt: Date.now() });
           toast("Filamentvoorraad opgeslagen.");
           // Render the latest snapshot after the confirmed write.
           draw();

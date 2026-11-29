@@ -889,14 +889,16 @@ body.privacy-open{overflow:hidden}
 .filament-toolbar-actions .status-pill { margin-top:0; }
 .filament-summary { margin-top: 12px; }
 .filament-create-form { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; align-items:end; padding:16px; margin:14px 0 18px; border:1px solid #e2e8f0; border-radius:14px; background:#f8fafc; }
-.filament-create-form>label,.filament-row>label { display:grid; gap:6px; min-width:0; color:#526176; font-size:11px; font-weight:700; }
-.filament-create-form input:not([type=color]),.filament-row input:not([type=color]),.filament-row select { width:100%; min-width:0; box-sizing:border-box; border:1px solid #dce4ef; border-radius:8px; padding:9px 10px; color:#263750; background:#fff; }
+.filament-create-form>label,.filament-row>label,.filament-restock-fields>label { display:grid; gap:6px; min-width:0; color:#526176; font-size:11px; font-weight:700; }
+.filament-create-form input:not([type=color]),.filament-row input:not([type=color]),.filament-row select,.filament-restock-fields input,.filament-restock-fields select { width:100%; min-width:0; box-sizing:border-box; border:1px solid #dce4ef; border-radius:8px; padding:9px 10px; color:#263750; background:#fff; }
+.filament-create-form input:disabled,.filament-restock-fields input:disabled { background:#eef2f7; color:#8995a5; cursor:not-allowed; }
 .filament-color-picker { display:flex; align-items:center; gap:10px; min-height:38px; color:#7b8798; font-size:11px; }
 .filament-color-picker input[type=color],.filament-row input[type=color] { width:48px; height:40px; padding:3px; border:1px solid #dce4ef; border-radius:9px; background:#fff; cursor:pointer; }
 .filament-list { display:grid; gap:10px; }
 .filament-row { display:grid; grid-template-columns:44px minmax(110px,1.2fr) 72px minmax(100px,.8fr) minmax(100px,.7fr) minmax(100px,.7fr); gap:10px; align-items:end; padding:13px; border:1px solid #e4eaf2; border-radius:13px; background:#fff; }
 .filament-row.is-low { border-color:#f2d8a5; background:#fffdf7; }
 .filament-row.is-inactive { opacity:.68; background:#f7f8fa; }
+.filament-restock-fields { grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:10px; border-radius:10px; background:#f7f9fc; }
 .filament-color-preview { display:flex; align-items:center; justify-content:center; height:40px; }
 .filament-color-preview span { width:31px; height:31px; border-radius:50%; border:1px solid rgba(15,23,42,.22); background:var(--filament-color,#808080); box-shadow:none; }
 .filament-row-actions { grid-column:1/-1; display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:8px; }
@@ -904,7 +906,10 @@ body.privacy-open{overflow:hidden}
 .filament-row-actions button { min-height:36px; }
 .filament-private-note { margin-top:14px; padding:12px; border-radius:10px; background:#f1f5f9; }
 @media(max-width:900px){.filament-create-form{grid-template-columns:repeat(2,minmax(0,1fr))}.filament-row{grid-template-columns:40px repeat(2,minmax(0,1fr))}.filament-color-preview{grid-row:span 2}.filament-row-actions{grid-column:1/-1}}
-@media(max-width:580px){.filament-create-form{grid-template-columns:1fr}.filament-row{grid-template-columns:42px minmax(0,1fr) minmax(75px,.7fr);gap:9px}.filament-row>label:nth-of-type(3),.filament-row>label:nth-of-type(4),.filament-row>label:nth-of-type(5){grid-column:2/-1}.filament-row-actions{grid-column:1/-1;justify-content:flex-start}.filament-row-actions small{flex-basis:100%}}
+@media(max-width:580px){.filament-create-form{grid-template-columns:1fr}.filament-row{grid-template-columns:42px minmax(0,1fr) minmax(75px,.7fr);gap:9px}.filament-row>label:nth-of-type(3),.filament-row>label:nth-of-type(4),.filament-row>label:nth-of-type(5){grid-column:2/-1}.filament-restock-fields{grid-template-columns:1fr}.filament-row-actions{grid-column:1/-1;justify-content:flex-start}.filament-row-actions small{flex-basis:100%}}
+.product-restock-summary{display:block;margin-top:6px;color:#94601d;font-size:10px;line-height:1.45;font-weight:700;white-space:normal}
+.product-restock-detail{display:block;margin-top:5px}
+.option-restock-info{display:block;color:#9a641e!important;font-size:10px!important;line-height:1.4;margin-top:2px}
 
 /* Klant kan bij een product zelf een tekst invullen. */
 .option-text-entry{display:grid;gap:8px;margin:14px 0}.option-text-entry label{font-size:13px;font-weight:800;color:#26334d}.option-text-entry input{width:100%;min-height:46px;border:1px solid #dfe3ef;border-radius:11px;padding:11px 13px;background:#fff;color:#202b43;font:inherit;outline:none}.option-text-entry input:focus{border-color:#5a5bcc;box-shadow:0 0 0 3px rgba(90,91,204,.12)}.option-text-entry small{color:#68738a;font-size:11px}
