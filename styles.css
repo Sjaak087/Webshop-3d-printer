@@ -61,6 +61,7 @@
 .opt-chip.active{border-color:var(--blue);background:#eaf2ff;color:var(--blue)}
 .opt-chip:disabled{color:#a9b4c3;background:#f6f8fb;text-decoration:line-through;cursor:not-allowed}
 .line-issue{color:#c34e4e!important;font-weight:700}
+.cart-preorder-warning{display:grid;gap:5px;margin:7px 0;padding:10px 12px;border:1px solid #e8b65b;border-left:4px solid #d99018;border-radius:9px;background:#fff8e9;color:#704b12;font-size:12px;line-height:1.45}.cart-preorder-warning>b{font-size:11px;letter-spacing:.04em;color:#8a5700}.cart-preorder-warning>small{font-size:10px;color:#876b3d}
 .order-items{margin:4px 0 14px;font-size:13px;color:#3d506b;display:grid;gap:4px}
 .badge-out{background:#fde8e8;color:#c34e4e;font-size:9px;font-weight:800;letter-spacing:.8px;padding:3px 8px;border-radius:20px;vertical-align:middle}
 .admin-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
