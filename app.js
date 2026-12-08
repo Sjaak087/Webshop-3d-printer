@@ -510,6 +510,14 @@ async function currentDeviceKey() {
   // Sla alleen een hash van de willekeurige browser-ID op in Firebase.
   return emailKey(`3dps-device:${token}`);
 }
+// Firebase Realtime Database gebruikt in de modulaire SDK een `size`-property
+// op DataSnapshot; de oude namespaced snapshotmethode is hier niet beschikbaar.
+function snapshotChildrenCount(snapshot) {
+  const size = Number(snapshot?.size);
+  if (Number.isFinite(size) && size >= 0) return size;
+  const value = snapshot?.val();
+  return value && typeof value === "object" ? Object.keys(value).length : 0;
+}
 function shareDiscountView(record, openedCount = 0) {
   const redeemedPercent = Math.max(0, Number(record?.redeemedPercent) || 0);
   const opened = Math.max(0, Number(openedCount) || 0);
@@ -562,7 +570,7 @@ async function loadShareDiscount(uid = state.user?.uid) {
   }
 
   const visits = await get(ref(db, `shareDiscountVisits/${record.code}`));
-  return shareDiscountView(record, visits.numChildren());
+  return shareDiscountView(record, snapshotChildrenCount(visits));
 }
 function shareDiscountLink(code) {
   const url = new URL(SHARE_DISCOUNT_SITE);
@@ -612,7 +620,7 @@ async function consumeShareDiscount(uid, orderId) {
   const record = recordSnap.val();
   if (!record?.code) throw new Error("De persoonlijke deelkortingslink is niet gevonden.");
   const visitSnap = await get(ref(db, `shareDiscountVisits/${record.code}`));
-  const openedCount = visitSnap.numChildren();
+  const openedCount = snapshotChildrenCount(visitSnap);
   let outcome = "not-consumed";
   const result = await runTransaction(ref(db, `shareDiscountsByUid/${uid}`), current => {
     outcome = "not-consumed";

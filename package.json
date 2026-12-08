@@ -1,10 +1,14 @@
 {
   "name": "3d-printed-shop-peel-en-maas-functions",
   "private": true,
+  "description": "Server-side Firebase Cloud Messaging for new customer-service chat messages.",
   "engines": {
     "node": "22"
   },
   "main": "index.js",
+  "scripts": {
+    "lint": "node --check index.js"
+  },
   "dependencies": {
     "firebase-admin": "^13.5.0",
     "firebase-functions": "^7.0.0"
