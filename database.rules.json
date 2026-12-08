@@ -59,7 +59,7 @@
       },
       "filaments": {
         "$id": {
-          ".validate": "newData.hasChildren(['name','hex','gramsAvailable','active']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 50 && newData.child('hex').isString() && newData.child('hex').val().matches(/^#[0-9a-fA-F]{6}$/) && newData.child('gramsAvailable').isNumber() && newData.child('gramsAvailable').val() >= 0 && newData.child('gramsAvailable').val() <= 1000000 && newData.child('active').isBoolean() && (!newData.hasChild('material') || (newData.child('material').isString() && newData.child('material').val().length <= 20)) && (!newData.hasChild('lowStockThreshold') || (newData.child('lowStockThreshold').isNumber() && newData.child('lowStockThreshold').val() >= 0 && newData.child('lowStockThreshold').val() <= 1000000)) && (!newData.hasChild('restockDate') || (newData.child('restockDate').isString() && newData.child('restockDate').val().matches(/^\\d{4}-\\d{2}-\\d{2}$/))) && (!newData.hasChild('restockUnknown') || newData.child('restockUnknown').isBoolean()) && (!(newData.child('restockUnknown').val() === true) || !newData.hasChild('restockDate')) && (!newData.hasChild('neverRestock') || newData.child('neverRestock').isBoolean()) && (!newData.hasChild('preorders') || newData.child('preorders').isObject())"
+          ".validate": "newData.hasChildren(['name','hex','gramsAvailable','active']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 50 && newData.child('hex').isString() && newData.child('hex').val().matches(/^#[0-9a-fA-F]{6}$/) && newData.child('gramsAvailable').isNumber() && newData.child('gramsAvailable').val() >= 0 && newData.child('gramsAvailable').val() <= 1000000 && newData.child('active').isBoolean() && (!newData.hasChild('material') || (newData.child('material').isString() && newData.child('material').val().length <= 20)) && (!newData.hasChild('lowStockThreshold') || (newData.child('lowStockThreshold').isNumber() && newData.child('lowStockThreshold').val() >= 0 && newData.child('lowStockThreshold').val() <= 1000000)) && (!newData.hasChild('restockDate') || (newData.child('restockDate').isString() && newData.child('restockDate').val().matches(/^\\d{4}-\\d{2}-\\d{2}$/))) && (!newData.hasChild('restockUnknown') || newData.child('restockUnknown').isBoolean()) && (!(newData.child('restockUnknown').val() === true) || !newData.hasChild('restockDate')) && (!newData.hasChild('neverRestock') || newData.child('neverRestock').isBoolean()) && (!newData.hasChild('preorders') || newData.child('preorders').hasChildren())"
         }
       }
     },
@@ -180,6 +180,29 @@
               ".write": "newData.isNumber() && newData.val() === (data.exists() ? data.val() : 0) + 1"
             }
           }
+        }
+      }
+    },
+    "shareDiscountsByUid": {
+      ".read": true,
+      "$uid": {
+        ".write": true,
+        ".validate": "newData.hasChildren(['code','redeemedPercent','createdAt']) && newData.child('code').isString() && newData.child('code').val().matches(/^[A-Za-z0-9_-]{10,40}$/) && newData.child('redeemedPercent').isNumber() && newData.child('redeemedPercent').val() >= 0 && newData.child('redeemedPercent').val() <= 100 && newData.child('createdAt').isNumber()"
+      }
+    },
+    "referralCodes": {
+      ".read": true,
+      "$code": {
+        ".write": "!data.exists()",
+        ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{64}$/)"
+      }
+    },
+    "shareDiscountVisits": {
+      ".read": true,
+      "$code": {
+        "$deviceKey": {
+          ".write": "!data.exists()",
+          ".validate": "newData.isNumber() && newData.val() > 0"
         }
       }
     }

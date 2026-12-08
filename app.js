@@ -31,7 +31,7 @@ const statusLabel = (order, status = order?.status) => {
   return status || "ontvangen";
 };
 const fulfillmentLabel = order => isPickupOrder(order) ? "Ophalen" : "Verzenden";
-const state = { user: null, admin: false, maintenanceActive: false, maintenanceMessage: "We proberen dit zo snel mogelijk te fixen.", products: [], categories: [], optionSets: {}, filaments: [], reviews: {}, favoriteIds: new Set(), categoryFilter: "all", cart: [], tab: "dashboard", loaded: false, productsError: false, orderNote: "", pendingQuoteRequest: false, plan: { orderId: null, key: null, week: null, form: { date: "", from: "", to: "", endDate: "" }, orders: [], scroll: 7 * 44 } };
+const state = { user: null, admin: false, maintenanceActive: false, maintenanceMessage: "We proberen dit zo snel mogelijk te fixen.", products: [], categories: [], optionSets: {}, filaments: [], reviews: {}, favoriteIds: new Set(), categoryFilter: "all", cart: [], tab: "dashboard", loaded: false, productsError: false, orderNote: "", pendingQuoteRequest: false, shareDiscount: null, useShareDiscount: false, plan: { orderId: null, key: null, week: null, form: { date: "", from: "", to: "", endDate: "" }, orders: [], scroll: 7 * 44 } };
 const overlay = $("#overlay"), content = $("#dialogContent");
 const DEFAULT_CONTACT = { title: "Neem contact met ons op", intro: "Heb je een vraag over een product of bestelling? Neem gerust contact met ons op.", name: "", address: "", email: "", phone: "", hours: "", extra: "" };
 let contactSettings = { ...DEFAULT_CONTACT };
@@ -492,7 +492,199 @@ function syncPushForActiveAccount() {
       .catch(error => console.warn("Automatische FCM-koppeling Sitebeheer mislukt:", error));
   }
 }
-function setCustomer(u) { state.user = u; fails = 0; sessionStorage.setItem("novashopUser", JSON.stringify({ uid: u.uid, email: u.email, username: u.username || "", role: "customer" })); refreshNav(); attachCustomerFavorites(); syncPushForActiveAccount(); }
+const SHARE_DISCOUNT_SITE = "https://sjaak087.github.io/Webshop-3d-printer/";
+const MAX_SHARE_DISCOUNT = 10;
+let fallbackDeviceToken = "";
+function makeRandomHex(bytes = 18) {
+  const data = crypto.getRandomValues(new Uint8Array(bytes));
+  return [...data].map(value => value.toString(16).padStart(2, "0")).join("");
+}
+async function currentDeviceKey() {
+  let token = "";
+  try { token = localStorage.getItem("3dpsReferralDeviceV1") || ""; } catch { /* Lokale opslag kan door de browser zijn uitgeschakeld. */ }
+  if (!token) {
+    token = fallbackDeviceToken || makeRandomHex(24);
+    fallbackDeviceToken = token;
+    try { localStorage.setItem("3dpsReferralDeviceV1", token); } catch { /* Alleen deze browsertab kan het apparaat dan tijdelijk herkennen. */ }
+  }
+  // Sla alleen een hash van de willekeurige browser-ID op in Firebase.
+  return emailKey(`3dps-device:${token}`);
+}
+function shareDiscountView(record, openedCount = 0) {
+  const redeemedPercent = Math.max(0, Number(record?.redeemedPercent) || 0);
+  const opened = Math.max(0, Number(openedCount) || 0);
+  return {
+    code: String(record?.code || ""),
+    openedCount: opened,
+    redeemedPercent,
+    availablePercent: Math.min(MAX_SHARE_DISCOUNT, Math.max(0, opened - redeemedPercent))
+  };
+}
+async function loadShareDiscount(uid = state.user?.uid) {
+  if (!uid) return null;
+  const deviceKey = await currentDeviceKey();
+  const ownerRef = ref(db, `shareDiscountsByUid/${uid}`);
+  const proposedCode = makeRandomHex(18);
+  const transaction = await runTransaction(ownerRef, current => {
+    const record = current ? { ...current } : {
+      code: proposedCode,
+      deviceMode: 1,
+      redeemedPercent: 0,
+      consumedOrders: {},
+      ownerDeviceHashes: {},
+      createdAt: Date.now()
+    };
+    record.code = record.code || proposedCode;
+    // Oude IP-gebaseerde tellers kunnen niet betrouwbaar naar browser-ID's worden omgerekend.
+    // De reeds aangemaakte bestellingen blijven bestaan; nieuwe referrals beginnen als device-telling.
+    if (record.deviceMode !== 1) {
+      record.deviceMode = 1;
+      record.redeemedPercent = 0;
+      delete record.ipHashes;
+      delete record.ownerIpHashes;
+      delete record.openedCount;
+    }
+    record.redeemedPercent = Math.max(0, Number(record.redeemedPercent) || 0);
+    record.consumedOrders = record.consumedOrders || {};
+    record.ownerDeviceHashes = { ...(record.ownerDeviceHashes || {}), [deviceKey]: true };
+    return record;
+  }, { applyLocally: false });
+  const record = transaction.snapshot.val();
+  if (!record?.code) throw new Error("Je persoonlijke deelkortingslink kon niet worden aangemaakt.");
+
+  const mappingRef = ref(db, `referralCodes/${record.code}`);
+  const existingMapping = await get(mappingRef);
+  if (existingMapping.exists()) {
+    if (existingMapping.val() !== uid) throw new Error("Deze persoonlijke link is al aan een ander account gekoppeld.");
+  } else {
+    const mapping = await runTransaction(mappingRef, current => current == null ? uid : current === uid ? uid : undefined, { applyLocally: false });
+    if (!mapping.committed && mapping.snapshot.val() !== uid) throw new Error("Er ging iets mis bij het koppelen van jouw persoonlijke link.");
+  }
+
+  const visits = await get(ref(db, `shareDiscountVisits/${record.code}`));
+  return shareDiscountView(record, visits.numChildren());
+}
+function shareDiscountLink(code) {
+  const url = new URL(SHARE_DISCOUNT_SITE);
+  url.searchParams.set("deelkorting", code);
+  return url.href;
+}
+async function refreshShareDiscount(uid = state.user?.uid) {
+  if (!uid) return null;
+  const discount = await loadShareDiscount(uid);
+  if (state.user?.uid === uid) state.shareDiscount = discount;
+  return discount;
+}
+function currentShareDiscountPercent() {
+  const discount = state.shareDiscount;
+  const available = Math.max(0, Math.min(MAX_SHARE_DISCOUNT, Number(discount?.availablePercent) || 0));
+  return state.user && state.useShareDiscount ? available : 0;
+}
+function shareDiscountAmounts(subtotal) {
+  const base = Math.max(0, Number(subtotal) || 0);
+  const percent = base >= 10 ? currentShareDiscountPercent() : 0;
+  const amount = Math.round(base * percent) / 100;
+  return { percent, amount, discountedSubtotal: Math.max(0, Math.round((base - amount) * 100) / 100) };
+}
+const pendingShareDiscountKey = uid => `3dpsPendingDiscountOrders:${uid}`;
+function readPendingShareDiscountOrders(uid) {
+  try {
+    const value = JSON.parse(localStorage.getItem(pendingShareDiscountKey(uid)) || "[]");
+    return Array.isArray(value) ? [...new Set(value.map(String).filter(id => /^[A-Za-z0-9_-]{5,128}$/.test(id)))].slice(0, 30) : [];
+  } catch { return []; }
+}
+function writePendingShareDiscountOrders(uid, orders) {
+  try {
+    const key = pendingShareDiscountKey(uid);
+    if (orders.length) localStorage.setItem(key, JSON.stringify(orders.slice(-30)));
+    else localStorage.removeItem(key);
+  } catch (error) { console.warn("Tijdelijke kortingsstatus kon niet lokaal worden bewaard:", error); }
+}
+async function consumeShareDiscount(uid, orderId) {
+  const orderSnap = await get(ref(db, `orders/${orderId}`));
+  const order = orderSnap.val();
+  if (!order || String(order.userId || "") !== String(uid)) throw new Error("Bestelling niet gevonden voor dit account.");
+  const percent = Number(order.shareDiscountPercent) || 0;
+  const subtotal = Number(order.originalSubtotal ?? order.subtotal) || 0;
+  if (!percent) return { consumed: false, noDiscount: true };
+  if (!Number.isInteger(percent) || percent < 1 || percent > MAX_SHARE_DISCOUNT || subtotal < 10) throw new Error("Deze bestelling voldoet niet aan de deelkortingsvoorwaarden.");
+  const recordSnap = await get(ref(db, `shareDiscountsByUid/${uid}`));
+  const record = recordSnap.val();
+  if (!record?.code) throw new Error("De persoonlijke deelkortingslink is niet gevonden.");
+  const visitSnap = await get(ref(db, `shareDiscountVisits/${record.code}`));
+  const openedCount = visitSnap.numChildren();
+  let outcome = "not-consumed";
+  const result = await runTransaction(ref(db, `shareDiscountsByUid/${uid}`), current => {
+    outcome = "not-consumed";
+    if (!current) return;
+    const next = { ...current, consumedOrders: { ...(current.consumedOrders || {}) } };
+    if (next.consumedOrders[orderId]) { outcome = "already-consumed"; return next; }
+    const available = Math.min(MAX_SHARE_DISCOUNT, Math.max(0, openedCount - (Number(next.redeemedPercent) || 0)));
+    if (available < percent) return;
+    next.redeemedPercent = (Number(next.redeemedPercent) || 0) + percent;
+    next.consumedOrders[orderId] = { percent, consumedAt: Date.now() };
+    outcome = "consumed";
+    return next;
+  }, { applyLocally: false });
+  if (!result.committed && outcome !== "already-consumed") throw new Error("De deelkorting kon niet worden verbruikt. Probeer het later opnieuw.");
+  return { consumed: outcome === "consumed", alreadyConsumed: outcome === "already-consumed" };
+}
+async function retryPendingShareDiscountOrders(uid = state.user?.uid) {
+  if (!uid || state.user?.uid !== uid) return false;
+  const pending = readPendingShareDiscountOrders(uid);
+  if (!pending.length) return true;
+  const remaining = [];
+  for (const orderId of pending) {
+    try {
+      await consumeShareDiscount(uid, orderId);
+      state.useShareDiscount = false;
+    } catch (error) {
+      console.warn(`Deelkorting voor bestelling ${orderId} wordt later opnieuw verwerkt:`, error);
+      remaining.push(orderId);
+    }
+  }
+  writePendingShareDiscountOrders(uid, remaining);
+  if (remaining.length !== pending.length) await refreshShareDiscount(uid).catch(error => console.warn("De kortingsstatus kon nog niet worden ververst:", error));
+  return remaining.length === 0;
+}
+async function finalizeShareDiscount(orderId, order) {
+  const percent = Number(order?.shareDiscountPercent) || 0;
+  const uid = state.user?.uid;
+  if (!percent || !uid) return;
+  const pending = readPendingShareDiscountOrders(uid);
+  if (!pending.includes(String(orderId))) pending.push(String(orderId));
+  writePendingShareDiscountOrders(uid, pending);
+  let completed = false;
+  for (let attempt = 0; attempt < 3 && !completed; attempt++) {
+    completed = await retryPendingShareDiscountOrders(uid);
+    if (!completed && attempt < 2) await new Promise(resolve => setTimeout(resolve, 700 * (attempt + 1)));
+  }
+  if (!completed) toast("Je bestelling is geplaatst. De deelkorting wordt opnieuw verwerkt zodra je weer online bent.");
+  else toast("Je deelkorting is ingewisseld. Je kunt opnieuw sparen met dezelfde link!");
+}
+async function openShareDiscount() {
+  if (!state.user) return authForm("login", "Log in om jouw persoonlijke deelkortingslink en verdiende korting te bekijken.");
+  openDialog(`<p class="eyebrow">DEEL &amp; VERDIEN</p><h2>Deelkorting</h2><div id="shareDiscountBox" class="loading">Jouw persoonlijke link wordt geladen…</div>`);
+  const box = () => $("#shareDiscountBox");
+  try {
+    const discount = await refreshShareDiscount();
+    const target = box(); if (!target || !discount) return;
+    const link = shareDiscountLink(discount.code);
+    target.innerHTML = `<section class="share-discount-card"><div class="share-discount-hero"><span>✦</span><div><small>JOUW VERDIENDE KORTING</small><strong>${Number(discount.availablePercent) || 0}%</strong></div></div><p>Iedere nieuwe bezoeker die jouw link opent vanaf een ander apparaat of browserprofiel levert <b>1% korting</b> op. Dit kan oplopen tot maximaal <b>10%</b>.</p><div class="share-discount-stats"><div><b>${Number(discount.openedCount) || 0}</b><small>unieke apparaten / browsers</small></div><div><b>${Number(discount.availablePercent) || 0}%</b><small>beschikbaar</small></div></div><label class="share-discount-link-label">Jouw persoonlijke link<input id="shareDiscountUrl" readonly value="${safe(link)}"></label><button type="button" class="primary full" id="copyShareDiscountLink">Link kopiëren</button><small class="hint">Een browserprofiel telt per link maar één keer. De website gebruikt hiervoor een willekeurige browsercode en haalt geen IP-adres of hardwaregegevens op. De korting kun je bij één bestelling gebruiken vanaf € 10 producttotaal. Na een geplaatste bestelling wordt de verdiende korting ingewisseld; jouw link blijft hetzelfde en je kunt opnieuw sparen.</small></section>`;
+    $("#copyShareDiscountLink")?.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(link); toast("Jouw deelkortingslink is gekopieerd!"); }
+      catch { const input = $("#shareDiscountUrl"); input?.select(); document.execCommand("copy"); toast("Jouw deelkortingslink is gekopieerd!"); }
+    });
+  } catch (error) {
+    const target = box(); if (target) target.innerHTML = `<div class="empty-state">${safe(error.message || "De deelkorting kon niet worden geladen.")}<br><small>Controleer je Firebase Realtime Database-regels en verbinding.</small></div>`;
+  }
+}
+function setCustomer(u) {
+  state.user = u; fails = 0;
+  sessionStorage.setItem("novashopUser", JSON.stringify({ uid: u.uid, email: u.email, username: u.username || "", role: "customer" }));
+  refreshNav(); attachCustomerFavorites(); syncPushForActiveAccount();
+  refreshShareDiscount(u.uid).then(() => retryPendingShareDiscountOrders(u.uid)).catch(error => console.warn("Deelkorting laden mislukt:", error));
+}
 function continuePendingQuoteRequest() { if (!state.pendingQuoteRequest || !state.user) return; state.pendingQuoteRequest = false; startQuoteRequest(); }
 const usernameKey = value => String(value || "").trim().toLowerCase();
 function validUsername(value) { return /^[a-zA-Z0-9._-]{3,20}$/.test(String(value || "").trim()); }
@@ -1460,7 +1652,7 @@ function showCart() {
     .slice()
     .sort((a, b) => productSalesCount(b) - productSalesCount(a))
     .slice(0, 2);
-  openDialog(`<p class="eyebrow">JOUW SELECTIE</p><h2>Winkelwagen</h2>${state.cart.length ? `<div class="cart-lines">${state.cart.map(x => { const k = safe(itemKey(x.id, selectionsOf(x), modelColorsOf(x))), issue = state.loaded ? cartIssue(x) : "", choices = selectionsOf(x); return `<div class="cart-line"><div class="cart-line-info"><b>${safe(x.title)}</b>${choices.map(s => `<small>${safe(s.label)}: <b>${validColorHex(s.colorHex) ? `<i class="product-option-swatch inline" style="--option-color:${safe(normalizeColorHex(s.colorHex))}" aria-label="Kleurvoorbeeld"></i>` : ""}${safe(s.value)}</b> <span class="muted">(${deltaText(s.priceDelta)})</span></small>`).join("")}${modelColorsOf(x).map(c => `<small>3D ${safe(c.partName || "onderdeel")}: <i class="product-option-swatch inline" style="--option-color:${safe(normalizeColorHex(c.colorHex) || "#808080")}"></i> ${safe(c.colorName || c.colorHex || "kleur")}</small>`).join("")}<small>${money(x.price)} per stuk</small>${cartPreorderNotice(x)}${issue ? `<small class="line-issue">${safe(issue)}</small>` : ""}<div class="quantity-control"><button type="button" aria-label="Minder" data-qty="${k}" data-delta="-1">−</button><span>${x.qty}</span><button type="button" aria-label="Meer" data-qty="${k}" data-delta="1">＋</button></div></div><div class="cart-line-actions"><b>${money(x.price * x.qty)}</b><button class="remove-item" data-remove="${k}">Verwijder</button></div></div>`; }).join("")}</div><div class="cart-sum"><div><span>Subtotaal</span><span>${money(sub)}</span></div><div><span>Verzendkosten</span><span>${money(SHIPPING)} bij verzenden · ophalen gratis</span></div></div><div class="cart-total"><span>Producttotaal</span><b>${money(sub)}</b></div><div class="stack note-field"><label>Opmerking bij je bestelling (optioneel)<textarea id="orderNote" rows="3" maxlength="500" placeholder="Bijv. gewenste afwerking of een wens voor de kleur">${safe(state.orderNote)}</textarea></label></div><button class="primary full" id="checkout">Verder naar bestellen</button>${recommendations.length ? `<section class="cart-addons"><h3>Misschien ook interessant</h3><div class="cart-addon-grid">${recommendations.map(product => { const image = productImages(product)[0]; return `<article class="cart-addon">${image ? `<img src="${safe(image)}" alt="${safe(product.title)}" loading="lazy">` : `<span class="cart-addon-placeholder">✦</span>`}<div class="cart-addon-info"><b>${safe(product.title)}</b><span>${money(product.price)}</span></div><button type="button" class="secondary" data-cart-addon="${safe(product.id)}">Bekijk product</button></article>`; }).join("")}</div></section>` : ""}` : `<div class="empty-state">Je winkelwagen is nog leeg.</div><button class="secondary full" id="continue">Verder winkelen</button>`}`);
+  openDialog(`<p class="eyebrow">JOUW SELECTIE</p><h2>Winkelwagen</h2>${state.cart.length ? `<div class="cart-lines">${state.cart.map(x => { const k = safe(itemKey(x.id, selectionsOf(x), modelColorsOf(x))), issue = state.loaded ? cartIssue(x) : "", choices = selectionsOf(x); return `<div class="cart-line"><div class="cart-line-info"><b>${safe(x.title)}</b>${choices.map(s => `<small>${safe(s.label)}: <b>${validColorHex(s.colorHex) ? `<i class="product-option-swatch inline" style="--option-color:${safe(normalizeColorHex(s.colorHex))}" aria-label="Kleurvoorbeeld"></i>` : ""}${safe(s.value)}</b> <span class="muted">(${deltaText(s.priceDelta)})</span></small>`).join("")}${modelColorsOf(x).map(c => `<small>3D ${safe(c.partName || "onderdeel")}: <i class="product-option-swatch inline" style="--option-color:${safe(normalizeColorHex(c.colorHex) || "#808080")}"></i> ${safe(c.colorName || c.colorHex || "kleur")}</small>`).join("")}<small>${money(x.price)} per stuk</small>${cartPreorderNotice(x)}${issue ? `<small class="line-issue">${safe(issue)}</small>` : ""}<div class="quantity-control"><button type="button" aria-label="Minder" data-qty="${k}" data-delta="-1">−</button><span>${x.qty}</span><button type="button" aria-label="Meer" data-qty="${k}" data-delta="1">＋</button></div></div><div class="cart-line-actions"><b>${money(x.price * x.qty)}</b><button class="remove-item" data-remove="${k}">Verwijder</button></div></div>`; }).join("")}</div><div class="cart-sum"><div><span>Subtotaal</span><span>${money(sub)}</span></div><div><span>Verzendkosten</span><span>${money(SHIPPING)} bij verzenden · ophalen gratis</span></div></div><div class="cart-total"><span>Producttotaal</span><b>${money(sub)}</b></div>${state.user && sub >= 10 && Number(state.shareDiscount?.availablePercent) > 0 ? `<section class="cart-share-discount"><label><input type="checkbox" id="useShareDiscount" ${state.useShareDiscount ? "checked" : ""}> Gebruik mijn deelkorting (${Math.min(10, Number(state.shareDiscount.availablePercent) || 0)}%)</label><small>Je korting wordt pas definitief verbruikt nadat de bestelling geplaatst is. Geldig vanaf € 10 producttotaal.</small>${state.useShareDiscount ? `<div class="share-discount-cart-total"><span>Deelkorting (${shareDiscountAmounts(sub).percent}%)</span><b>− ${money(shareDiscountAmounts(sub).amount)}</b></div><div class="share-discount-cart-total is-final"><span>Producttotaal na korting</span><b>${money(shareDiscountAmounts(sub).discountedSubtotal)}</b></div>` : ""}</section>` : state.user && sub < 10 && Number(state.shareDiscount?.availablePercent) > 0 ? `<p class="hint">Je hebt ${Number(state.shareDiscount.availablePercent)}% deelkorting opgebouwd. Vanaf € 10 producttotaal kun je deze inwisselen.</p>` : ""}<div class="stack note-field"><label>Opmerking bij je bestelling (optioneel)<textarea id="orderNote" rows="3" maxlength="500" placeholder="Bijv. gewenste afwerking of een wens voor de kleur">${safe(state.orderNote)}</textarea></label></div><button class="primary full" id="checkout">Verder naar bestellen</button>${recommendations.length ? `<section class="cart-addons"><h3>Misschien ook interessant</h3><div class="cart-addon-grid">${recommendations.map(product => { const image = productImages(product)[0]; return `<article class="cart-addon">${image ? `<img src="${safe(image)}" alt="${safe(product.title)}" loading="lazy">` : `<span class="cart-addon-placeholder">✦</span>`}<div class="cart-addon-info"><b>${safe(product.title)}</b><span>${money(product.price)}</span></div><button type="button" class="secondary" data-cart-addon="${safe(product.id)}">Bekijk product</button></article>`; }).join("")}</div></section>` : ""}` : `<div class="empty-state">Je winkelwagen is nog leeg.</div><button class="secondary full" id="continue">Verder winkelen</button>`}`);
   content.querySelectorAll("[data-cart-addon]").forEach(b => b.onclick = () => { const productId = b.dataset.cartAddon; closeDialog(); showProduct(productId); });
   content.querySelectorAll("[data-remove]").forEach(b => b.onclick = () => { state.cart = state.cart.filter(x => itemKey(x.id, selectionsOf(x), modelColorsOf(x)) !== b.dataset.remove); saveCart(); showCart(); });
   content.querySelectorAll("[data-qty]").forEach(b => b.onclick = () => {
@@ -1475,6 +1667,7 @@ function showCart() {
   });
   $("#continue")?.addEventListener("click", closeDialog);
   $("#orderNote")?.addEventListener("input", e => state.orderNote = e.target.value);
+  $("#useShareDiscount")?.addEventListener("change", e => { state.useShareDiscount = e.target.checked; showCart(); });
   $("#checkout")?.addEventListener("click", () => state.user ? checkoutChoice() : authForm("login", "Log in met een klantaccount om je bestelling af te ronden."));
 }
 
@@ -1498,6 +1691,7 @@ async function startQuoteRequest() {
       <form id="quoteRequestForm" class="stack quote-form">
         <label>Titel van je product<input name="title" required maxlength="90" placeholder="Bijv. Eigen telefoonhouder"></label>
         <label>Beschrijving<textarea name="description" required rows="4" maxlength="1800" placeholder="Wat moet het product kunnen en waar moet ik op letten?"></textarea></label>
+        <label>Aantal dat je wilt laten maken<input name="quantity" type="number" min="1" max="99" step="1" value="1" required inputmode="numeric"><small class="hint">Je kunt 1 tot en met 99 stuks aanvragen.</small></label>
         <div class="quote-dimensions"><label>Lengte (mm)<input name="length" type="number" min="1" max="180" step="1" required inputmode="numeric" placeholder="180"></label><label>Breedte (mm)<input name="width" type="number" min="1" max="180" step="1" required inputmode="numeric" placeholder="100"></label><label>Hoogte (mm)<input name="height" type="number" min="1" max="180" step="1" required inputmode="numeric" placeholder="80"></label></div>
         <small class="hint">Maximaal 180 mm per richting (L, B én H).</small>
         <fieldset class="quote-color-fieldset"><legend>Gewenste kleur</legend><div class="quote-color-choices">${colors.map(c => `<label class="quote-color-choice"><input type="radio" name="colorId" value="${safe(c.id)}" required><span class="quote-color-swatch" style="--quote-color:${safe(c.hex)}"></span><b>${safe(c.name)}</b></label>`).join("")}</div></fieldset>
@@ -1517,8 +1711,9 @@ async function startQuoteRequest() {
     form.onsubmit = async e => {
       e.preventDefault();
       const submit = e.submitter; if (!state.user) return authForm("login");
-      const data = new FormData(form), length = Number(data.get("length")), width = Number(data.get("width")), height = Number(data.get("height"));
+      const data = new FormData(form), length = Number(data.get("length")), width = Number(data.get("width")), height = Number(data.get("height")), quantity = Number(data.get("quantity"));
       if (![length, width, height].every(n => Number.isInteger(n) && n >= 1 && n <= 180)) return toast("Lengte, breedte en hoogte moeten ieder tussen 1 en 180 mm zijn.");
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) return toast("Het aantal moet tussen 1 en 99 stuks liggen.");
       const file = fileInput.files?.[0]; if (!file || !file.type.startsWith("image/")) return toast("Voeg een afbeelding van je ontwerp toe.");
       submit.disabled = true; submit.textContent = "Offerte en chat aanmaken…";
       try {
@@ -1532,9 +1727,9 @@ async function startQuoteRequest() {
         const title = String(data.get("title") || "").trim().slice(0, 90), description = String(data.get("description") || "").trim().slice(0, 1800);
         if (!title || !description) throw new Error("Vul een titel en beschrijving in.");
         const dimensions = { length, width, height };
-        const quote = { userId: state.user.uid, username: state.user.username || "Klant", email: state.user.email, title, description, image, imageName: String(file.name || "ontwerp").slice(0, 120), dimensions, colorId: chosen.id, colorName: chosen.name, colorHex: chosen.hex, status: "ontvangen", createdAt: now, chatId };
+        const quote = { userId: state.user.uid, username: state.user.username || "Klant", email: state.user.email, title, description, image, imageName: String(file.name || "ontwerp").slice(0, 120), dimensions, quantity, colorId: chosen.id, colorName: chosen.name, colorHex: chosen.hex, status: "ontvangen", createdAt: now, chatId };
         const msgId = push(ref(db, `chats/${chatId}/messages`)).key;
-        const systemText = `Je offerteaanvraag voor “${title}” is ontvangen. Afmetingen: ${length} × ${width} × ${height} mm (L × B × H). Kleur: ${chosen.name}. We bespreken je aanvraag hier verder.`;
+        const systemText = `Je offerteaanvraag voor “${title}” is ontvangen. Aantal: ${quantity} stuk(s). Afmetingen: ${length} × ${width} × ${height} mm (L × B × H). Kleur: ${chosen.name}. We bespreken je aanvraag hier verder.`;
         await update(ref(db), {
           [`quotes/${quoteId}`]: quote,
           [`chats/${chatId}`]: { kind: "quote", quoteId, quoteTitle: title, userId: state.user.uid, username: state.user.username || "Klant", email: state.user.email, createdAt: now, lastMessage: systemText, lastMessageAt: now, messages: { [msgId]: { sender: "system", text: systemText, createdAt: now } } }
@@ -1590,7 +1785,7 @@ function accountMenu() {
   $("#editUsername").onclick = () => usernamePrompt(state.user.uid, state.user.email, state.user.username || "");
   $("#logout").onclick = logoutCustomer;
 }
-function logoutCustomer() { const previousUid = state.user?.uid; if (previousUid) removeChatPushRegistration({ role: "customer", userId: previousUid }).catch(error => console.warn("Pushregistratie klant opruimen mislukt:", error)); if (favoritesUnsubscribe) { favoritesUnsubscribe(); favoritesUnsubscribe = null; } state.user = null; sessionStorage.removeItem("novashopUser"); state.favoriteIds = readGuestFavorites(); refreshNav(); if (state.loaded) renderProducts(); closeDialog(); toast("Je bent uitgelogd"); }
+function logoutCustomer() { const previousUid = state.user?.uid; state.shareDiscount = null; state.useShareDiscount = false; if (previousUid) removeChatPushRegistration({ role: "customer", userId: previousUid }).catch(error => console.warn("Pushregistratie klant opruimen mislukt:", error)); if (favoritesUnsubscribe) { favoritesUnsubscribe(); favoritesUnsubscribe = null; } state.user = null; sessionStorage.removeItem("novashopUser"); state.favoriteIds = readGuestFavorites(); refreshNav(); if (state.loaded) renderProducts(); closeDialog(); toast("Je bent uitgelogd"); }
 function logoutAdmin() { removeChatPushRegistration({ role: "admin" }).catch(error => console.warn("Pushregistratie beheerder opruimen mislukt:", error)); state.admin = false; sessionStorage.removeItem("novashopAdmin"); refreshNav(); closeDialog(); renderMaintenanceScreen(); toast("Je bent uitgelogd bij Sitebeheer"); }
 
 /* ---------- voorraad reserveren bij bestelling ---------- */
@@ -1682,13 +1877,13 @@ async function releaseInventory(reservations) {
 /* ---------- bestellen ---------- */
 function checkoutChoice() {
   if (!state.cart.length) return toast("Je winkelwagen is leeg.");
-  const subtotal = state.cart.reduce((n, x) => n + x.price * x.qty, 0);
-  openDialog(`<p class="eyebrow">AFREKENEN</p><h2>Hoe wil je je bestelling ontvangen?</h2><p class="muted">Kies verzenden of ophalen. Bij ophalen via chat hoef je geen adres in te vullen.</p><div class="checkout-methods"><button class="checkout-method" id="normalCheckout"><b>Verzenden of ophalen</b><small>Kies daarna in het formulier of je het product wilt laten verzenden of gratis wilt ophalen. Bij verzenden vul je je adres in.</small><strong>${money(subtotal)} + eventuele verzendkosten</strong></button><button class="checkout-method" id="chatCheckout"><b>Ophalen via chat</b><small>Geen verzendadres nodig en geen verzendkosten. We spreken in de chat af wanneer je de bestelling kunt ophalen.</small><strong>${money(subtotal)} · ophalen gratis</strong></button></div>`);
+  const subtotal = state.cart.reduce((n, x) => n + x.price * x.qty, 0), discount = shareDiscountAmounts(subtotal), payableSubtotal = discount.discountedSubtotal;
+  openDialog(`<p class="eyebrow">AFREKENEN</p><h2>Hoe wil je je bestelling ontvangen?</h2><p class="muted">Kies verzenden of ophalen. Bij ophalen via chat hoef je geen adres in te vullen.</p>${discount.percent ? `<div class="checkout-discount-summary">Deelkorting ${discount.percent}%: <b>− ${money(discount.amount)}</b><br>Producttotaal na korting: <b>${money(payableSubtotal)}</b></div>` : ""}<div class="checkout-methods"><button class="checkout-method" id="normalCheckout"><b>Verzenden of ophalen</b><small>Kies daarna in het formulier of je het product wilt laten verzenden of gratis wilt ophalen. Bij verzenden vul je je adres in.</small><strong>${money(payableSubtotal)} + eventuele verzendkosten</strong></button><button class="checkout-method" id="chatCheckout"><b>Ophalen via chat</b><small>Geen verzendadres nodig en geen verzendkosten. We spreken in de chat af wanneer je de bestelling kunt ophalen.</small><strong>${money(payableSubtotal)} · ophalen gratis</strong></button></div>`);
   $("#normalCheckout").onclick = checkoutForm;
   $("#chatCheckout").onclick = placeChatOrder;
 }
 function checkoutForm() {
-  const sub = state.cart.reduce((n, x) => n + x.price * x.qty, 0);
+  const sub = state.cart.reduce((n, x) => n + x.price * x.qty, 0), discount = shareDiscountAmounts(sub), payableSub = discount.discountedSubtotal;
   openDialog(`<p class="eyebrow">GEGEVENS VOOR JE BESTELLING</p><h2>Verzenden of ophalen</h2><form id="shippingForm" class="stack checkout-form">
     <fieldset class="checkout-pick"><legend>Hoe wil je je bestelling ontvangen?</legend><label><input type="radio" name="fulfillment" value="delivery" checked> Verzenden <span>+ ${money(SHIPPING)}</span></label><label><input type="radio" name="fulfillment" value="pickup"> Ophalen <span>Gratis</span></label></fieldset>
     <div id="addressFields"><div class="checkout-two"><label>Voornaam<input name="firstName" required maxlength="60" autocomplete="given-name"></label><label>Achternaam<input name="lastName" required maxlength="80" autocomplete="family-name"></label></div>
@@ -1697,11 +1892,11 @@ function checkoutForm() {
     <div class="checkout-two"><label>Postcode<input name="postcode" required maxlength="8" autocomplete="postal-code" placeholder="1234 AB" pattern="[0-9]{4}\\s?[A-Za-z]{2}"></label><label>Dorp / stad<input name="city" required maxlength="80" autocomplete="address-level2"></label></div>
     <label>Land<input value="Nederland" readonly></label></div>
     <label>Opmerking (optioneel)<textarea name="note" rows="3" maxlength="500">${safe(state.orderNote || "")}</textarea></label>
-    <div class="cart-total"><span>Producten</span><b>${money(sub)}</b></div><p id="checkoutTotal" class="checkout-total">Totaal bij verzenden: <b>${money(sub + SHIPPING)}</b></p>
+    <div class="cart-total"><span>Producten</span><b>${money(sub)}</b></div>${discount.percent ? `<div class="checkout-discount-summary">Deelkorting ${discount.percent}% <b>− ${money(discount.amount)}</b></div>` : ""}<p id="checkoutTotal" class="checkout-total">Totaal bij verzenden: <b>${money(payableSub + SHIPPING)}</b></p>
     <button class="primary full" id="payIdeal">Bestelling plaatsen · wachten op betaalverzoek · ${money(sub + SHIPPING)}</button>
   </form>`);
   const form = $("#shippingForm"), addressFields = $("#addressFields"), payBtn = $("#payIdeal"), totalEl = $("#checkoutTotal");
-  const sync = () => { const pickup = form.elements.fulfillment.value === "pickup"; addressFields.hidden = pickup; addressFields.querySelectorAll("input").forEach(el => el.required = !pickup && el.name !== "addition"); const total = sub + (pickup ? 0 : SHIPPING); totalEl.innerHTML = `Totaal (${pickup ? "ophalen" : "verzenden"}): <b>${money(total)}</b>`; payBtn.textContent = `Bestelling plaatsen · betaalverzoek volgt · ${money(total)}`; };
+  const sync = () => { const pickup = form.elements.fulfillment.value === "pickup"; addressFields.hidden = pickup; addressFields.querySelectorAll("input").forEach(el => el.required = !pickup && el.name !== "addition"); const total = payableSub + (pickup ? 0 : SHIPPING); totalEl.innerHTML = `Totaal (${pickup ? "ophalen" : "verzenden"}): <b>${money(total)}</b>`; payBtn.textContent = `Bestelling plaatsen · betaalverzoek volgt · ${money(total)}`; };
   form.querySelectorAll('input[name="fulfillment"]').forEach(el => el.addEventListener("change", sync)); sync();
   form.onsubmit = async e => {
     e.preventDefault(); if (!state.user) return authForm("login");
@@ -1714,13 +1909,14 @@ function checkoutForm() {
     let stockReservations = [];
     try {
       const items = state.cart.map(c => { const product = state.products.find(x => x.id === c.id); const selected = selectionsOf(c); const delta = selected.reduce((sum, choice) => { const group = optionGroupsOf(product).find(g => g.label === choice.label), option = group?.options.find(o => o.name === choice.value); return sum + (Number(option?.priceDelta) || 0); }, 0); return { id: c.id, title: product.title, price: Math.max(0, Number(product.price) + delta), qty: c.qty, ...(selected.length ? { selections: selected } : {}), ...(modelColorsOf(c).length ? { modelColors: modelColorsOf(c).map(color => ({ ...color })) } : {}) }; });
-      const subtotal = items.reduce((sum, item) => sum + item.price * item.qty, 0), shipping = pickup ? 0 : SHIPPING, total = subtotal + shipping;
+      const subtotal = items.reduce((sum, item) => sum + item.price * item.qty, 0), finalDiscount = shareDiscountAmounts(subtotal), discountedSubtotal = finalDiscount.discountedSubtotal, shipping = pickup ? 0 : SHIPPING, total = discountedSubtotal + shipping;
       stockReservations = await reserveInventory(items);
       const orderId = push(ref(db, "orders")).key, now = Date.now(), publicToken = randomToken();
-      const order = { userId: state.user.uid, username: state.user.username || "Klant", email: state.user.email, items, reviewEligibleProducts: eligibleProductsForOrder({ items }), subtotal, shipping, total, address, fulfillmentMethod: pickup ? "pickup" : "delivery", paymentMethod: "tikkie", paymentStatus: "awaiting_tikkie", status: STATUSES[0], createdAt: now, publicToken, ...(String(data.get("note") || "").trim() ? { note: String(data.get("note") || "").trim().slice(0, 500) } : {}) };
+      const order = { userId: state.user.uid, username: state.user.username || "Klant", email: state.user.email, items, reviewEligibleProducts: eligibleProductsForOrder({ items }), subtotal, ...(finalDiscount.percent ? { shareDiscountPercent: finalDiscount.percent, shareDiscountAmount: finalDiscount.amount, originalSubtotal: subtotal } : {}), shipping, total, address, fulfillmentMethod: pickup ? "pickup" : "delivery", paymentMethod: "tikkie", paymentStatus: "awaiting_tikkie", status: STATUSES[0], createdAt: now, publicToken, ...(String(data.get("note") || "").trim() ? { note: String(data.get("note") || "").trim().slice(0, 500) } : {}) };
       await update(ref(db), { [`orders/${orderId}`]: order, [`publicTrack/${publicToken}`]: publicTrackPayload({ ...order, id: orderId }) });
+      await finalizeShareDiscount(orderId, order);
       stockReservations = [];
-      state.cart = []; state.orderNote = ""; saveCart();
+      state.cart = []; state.orderNote = ""; state.useShareDiscount = false; saveCart();
       openDialog(`<p class="eyebrow">BESTELLING AANGEMAAKT</p><h2>Wachten op betaalverzoek</h2><p>Je bestelling <b>#${short(orderId)}</b> is aangemaakt. Zodra de beheerder de betaallink toevoegt, verschijnt die hier bij <b>Mijn bestellingen</b>.</p><p class="muted">Totaal: <b>${money(total)}</b>. Je hoeft nu nog niets te betalen.</p><button class="primary full" id="toMyOrders">Bekijk mijn bestellingen</button>`);
       $("#toMyOrders").onclick = showMyOrders;
     } catch (err) { console.error(err); if (stockReservations.length) await releaseInventory(stockReservations); toast(err.message || "Bestelling aanmaken is niet gelukt. Probeer het opnieuw."); payBtn.disabled = false; sync(); }
@@ -1731,16 +1927,17 @@ async function placeChatOrder() {
   if (!state.loaded) return toast("Producten worden nog geladen.");
   const bad = state.cart.filter(c => cartIssue(c)); if (bad.length) return toast("Controleer je winkelwagen: een product/optie is niet meer beschikbaar.");
   const items = state.cart.map(c => { const p = state.products.find(x => x.id === c.id); const selected = selectionsOf(c); const delta = selected.reduce((sum, s) => { const group = optionGroupsOf(p).find(g => g.label === s.label), option = group?.options.find(o => o.name === s.value); return sum + (Number(option?.priceDelta) || 0); }, 0); return { id: c.id, title: p.title, price: Math.max(0, Number(p.price) + delta), qty: c.qty, ...(selected.length ? { selections: selected } : {}), ...(modelColorsOf(c).length ? { modelColors: modelColorsOf(c).map(color => ({ ...color })) } : {}) }; });
-  const subtotal = items.reduce((n, i) => n + i.price * i.qty, 0), total = subtotal, note = (state.orderNote || "").trim().slice(0, 500);
+  const subtotal = items.reduce((n, i) => n + i.price * i.qty, 0), finalDiscount = shareDiscountAmounts(subtotal), total = finalDiscount.discountedSubtotal, note = (state.orderNote || "").trim().slice(0, 500);
   const orderKey = push(ref(db, "orders")).key, chatKey = push(ref(db, "chats")).key, msgKey = push(ref(db, `chats/${chatKey}/messages`)).key, now = Date.now(), publicToken = randomToken();
-  const newOrder = { userId: state.user.uid, username: state.user.username || "Klant", email: state.user.email, items, reviewEligibleProducts: eligibleProductsForOrder({ items }), subtotal, shipping: 0, total, fulfillmentMethod: "pickup", address: null, paymentMethod: "chat", paymentStatus: "not_required", status: STATUSES[0], createdAt: now, chatId: chatKey, publicToken, ...(note ? { note } : {}) };
+  const newOrder = { userId: state.user.uid, username: state.user.username || "Klant", email: state.user.email, items, reviewEligibleProducts: eligibleProductsForOrder({ items }), subtotal, ...(finalDiscount.percent ? { shareDiscountPercent: finalDiscount.percent, shareDiscountAmount: finalDiscount.amount, originalSubtotal: subtotal } : {}), shipping: 0, total, fulfillmentMethod: "pickup", address: null, paymentMethod: "chat", paymentStatus: "not_required", status: STATUSES[0], createdAt: now, chatId: chatKey, publicToken, ...(note ? { note } : {}) };
   let stockReservations = [];
   try {
     stockReservations = await reserveInventory(items);
-    await update(ref(db), { ["orders/" + orderKey]: newOrder, ["publicTrack/" + publicToken]: publicTrackPayload({ ...newOrder, id: orderKey }), ["chats/" + chatKey]: { orderId: orderKey, userId: state.user.uid, username: state.user.username || "Klant", email: state.user.email, createdAt: now, lastMessage: "Bestelling · ophalen", lastMessageAt: now, messages: { [msgKey]: { sender: "system", text: `Je bestelling is aangemaakt met afhalen als afhandeling. Producttotaal: ${money(total)}. Er zijn geen verzendkosten toegevoegd. We bespreken de verdere afspraken hier in de chat.`, createdAt: now } } } });
+    await update(ref(db), { ["orders/" + orderKey]: newOrder, ["publicTrack/" + publicToken]: publicTrackPayload({ ...newOrder, id: orderKey }), ["chats/" + chatKey]: { orderId: orderKey, userId: state.user.uid, username: state.user.username || "Klant", email: state.user.email, createdAt: now, lastMessage: "Bestelling · ophalen", lastMessageAt: now, messages: { [msgKey]: { sender: "system", text: `Je bestelling is aangemaakt met afhalen als afhandeling. Producttotaal: ${money(total)}${finalDiscount.percent ? ` (inclusief ${finalDiscount.percent}% deelkorting)` : ""}. Er zijn geen verzendkosten toegevoegd. We bespreken de verdere afspraken hier in de chat.`, createdAt: now } } } });
+    await finalizeShareDiscount(orderKey, newOrder);
     incrementDailyAnalytics("chatsCreated").catch(error => console.warn("Nieuwe chat kon niet in statistieken worden bijgehouden:", error));
     stockReservations = [];
-    state.cart = []; state.orderNote = ""; saveCart(); toast("Chatbestelling aangemaakt"); openChat(chatKey);
+    state.cart = []; state.orderNote = ""; state.useShareDiscount = false; saveCart(); toast("Chatbestelling aangemaakt"); openChat(chatKey);
   } catch (e) { console.error(e); if (stockReservations.length) await releaseInventory(stockReservations); toast(e.message || "Chatbestelling starten lukte niet."); }
 }
 function showMyOrders() {
@@ -2495,12 +2692,61 @@ function contactAdminTab(target) {
   });
 }
 
+function downloadQuotePdf(quoteId) {
+  const q = currentQuotesCache.find(item => item.id === quoteId);
+  if (!q) return toast("Offerte niet gevonden.");
+  const PdfCtor = window.jspdf?.jsPDF || window.jsPDF;
+  if (!PdfCtor) {
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) return toast("Sta pop-ups toe om de offerte als PDF af te drukken.");
+    printWindow.opener = null;
+    const image = q.image ? `<img src="${safe(q.image)}" alt="Ontwerp" style="max-width:100%;max-height:300px;object-fit:contain">` : "";
+    printWindow.document.write(`<!doctype html><html lang="nl"><head><meta charset="utf-8"><title>Offerte ${safe(q.title || "maatwerk")}</title><style>body{font:14px Arial,sans-serif;color:#17233a;max-width:850px;margin:35px auto;padding:0 25px}h1{color:#174f9d}h2{font-size:18px;margin-top:25px}p{line-height:1.55}.meta{color:#5d6c80;border-bottom:1px solid #dce3ed;padding-bottom:15px}img{display:block;margin:20px auto}@media print{body{margin:0}}</style></head><body><h1>3D Printed Shop Peel en Maas</h1><p class="meta">Offerte #${safe(q.id)} · ${new Date(Number(q.createdAt) || Date.now()).toLocaleString("nl-NL")}</p><h2>${safe(q.title || "Eigen product")}</h2><p><b>Klant:</b> ${safe(q.username || "Klant")} · ${safe(q.email || "—")}</p><p><b>Aantal:</b> ${Number(q.quantity) || 1}</p><p><b>Beschrijving:</b><br>${safe(q.description || "—").replace(/\n/g,"<br>")}</p><p><b>Afmetingen:</b> ${Number(q.dimensions?.length)||"—"} × ${Number(q.dimensions?.width)||"—"} × ${Number(q.dimensions?.height)||"—"} mm (L × B × H)</p><p><b>Kleur:</b> ${safe(q.colorName || "Niet opgegeven")} ${safe(q.colorHex || "")}</p><p><b>Bestandsnaam afbeelding:</b> ${safe(q.imageName || "—")}</p><p><b>Status:</b> ${safe(q.status || "ontvangen")}</p><p><b>Chatreferentie:</b> ${safe(q.chatId || "—")}</p>${image}<script>window.onload=()=>window.print()</script></body></html>`);
+    printWindow.document.close();
+    return;
+  }
+  const doc = new PdfCtor({ orientation: "portrait", unit: "mm", format: "a4" });
+  const margin = 17, pageWidth = doc.internal.pageSize.getWidth();
+  let y = 20;
+  doc.setFont("helvetica", "bold"); doc.setFontSize(19); doc.setTextColor(25, 77, 145); doc.text("3D Printed Shop Peel en Maas", margin, y);
+  y += 9; doc.setFontSize(10); doc.setTextColor(90, 105, 125); doc.setFont("helvetica", "normal");
+  doc.text(`Offerte #${q.id}`, margin, y); doc.text(new Date(Number(q.createdAt) || Date.now()).toLocaleString("nl-NL"), pageWidth - margin, y, { align: "right" });
+  y += 7; doc.setDrawColor(220, 228, 238); doc.line(margin, y, pageWidth - margin, y); y += 11;
+  const line = (label, value, maxWidth = pageWidth - margin * 2) => {
+    doc.setFont("helvetica", "bold"); doc.setTextColor(43, 58, 80); doc.text(label, margin, y);
+    const labelWidth = doc.getTextWidth(label) + 2;
+    doc.setFont("helvetica", "normal"); doc.setTextColor(50, 62, 80);
+    const lines = doc.splitTextToSize(String(value ?? "—"), Math.max(20, maxWidth - labelWidth));
+    doc.text(lines, margin + labelWidth, y); y += Math.max(6, lines.length * 5 + 1);
+  };
+  doc.setFont("helvetica", "bold"); doc.setFontSize(16); doc.setTextColor(25, 43, 68); doc.text(String(q.title || "Eigen product"), margin, y); y += 10;
+  doc.setFontSize(10);
+  line("Klant: ", `${q.username || "Klant"} · ${q.email || "—"}`);
+  line("Aantal: ", `${Math.max(1, Number(q.quantity) || 1)} stuk(s)`);
+  line("Afmetingen: ", `${Number(q.dimensions?.length)||"—"} × ${Number(q.dimensions?.width)||"—"} × ${Number(q.dimensions?.height)||"—"} mm (L × B × H)`);
+  line("Kleur: ", `${q.colorName || "Niet opgegeven"}${q.colorHex ? ` (${q.colorHex})` : ""}`);
+  line("Afbeeldingsbestand: ", q.imageName || "—");
+  line("Status: ", q.status || "ontvangen");
+  line("Chatreferentie: ", q.chatId || "—");
+  y += 2; doc.setFont("helvetica", "bold"); doc.text("Beschrijving", margin, y); y += 6;
+  doc.setFont("helvetica", "normal"); const descriptionLines = doc.splitTextToSize(String(q.description || "—"), pageWidth - margin * 2);
+  descriptionLines.forEach(textLine => { if (y > 270) { doc.addPage(); y = 20; } doc.text(textLine, margin, y); y += 5; });
+  if (q.image && String(q.image).startsWith("data:image/")) {
+    if (y > 170) { doc.addPage(); y = 20; }
+    y += 7; doc.setFont("helvetica", "bold"); doc.text("Aangeleverde afbeelding", margin, y); y += 5;
+    try { const format = /^data:image\/png/i.test(q.image) ? "PNG" : "JPEG"; const dimensions = doc.getImageProperties(q.image); const maxW = pageWidth - margin * 2, maxH = 105, scale = Math.min(maxW / dimensions.width, maxH / dimensions.height); const w = dimensions.width * scale, h = dimensions.height * scale; doc.addImage(q.image, format, margin, y, w, h); }
+    catch (error) { console.warn("Offerteafbeelding kon niet aan PDF worden toegevoegd:", error); }
+  }
+  doc.save(`offerte-${String(q.id).slice(0, 12)}.pdf`);
+}
+let currentQuotesCache = [];
 function quoteAdminTab(target) {
   let quotes = [], colors = [];
   const draw = () => {
     if (!target.isConnected) return;
     const colorManager = `<section class="quote-color-manager"><div class="admin-toolbar"><div><h3>Kleuren voor maatwerk</h3><p class="muted">Deze kleuren kunnen klanten kiezen bij een nieuwe offerteaanvraag.</p></div></div><form id="quoteColorForm" class="quote-color-form"><label>Kleurnaam<input name="name" required maxlength="50" placeholder="Bijv. Zwart"></label><label>Kleur<input name="hex" type="color" value="#222222" required></label><button type="submit" class="primary">Kleur toevoegen</button></form><div class="quote-color-list">${colors.length ? colors.map(c => `<div class="quote-color-item ${c.soldOut ? "is-sold-out" : ""}"><span class="quote-color-swatch" style="--quote-color:${safe(c.hex)}"></span><b>${safe(c.name)}</b><code>${safe(c.hex)}</code><span class="quote-color-state">${c.soldOut ? "Uitverkocht" : "Beschikbaar"}</span><button type="button" class="secondary" data-quote-color-out="${safe(c.id)}">${c.soldOut ? "Weer beschikbaar" : "Uitverkocht zetten"}</button><button type="button" class="remove-item" data-quote-color-delete="${safe(c.id)}">Verwijderen</button></div>`).join("") : `<p class="muted">Er zijn nog geen kleuren toegevoegd.</p>`}</div></section>`;
-    const quoteCards = quotes.length ? quotes.map(q => `<article class="quote-admin-card"><div class="quote-admin-top"><div><p class="eyebrow">OFFERTE #${short(q.id)}</p><h4>${safe(q.title || "Eigen product")}</h4><small>${safe(q.username || "Klant")} · ${when(q.createdAt)}</small></div><span class="status-pill">${safe(q.status || "ontvangen")}</span></div><div class="quote-admin-body"><img src="${safe(q.image || "")}" alt="Aangeleverde afbeelding voor ${safe(q.title || "offerte")}" class="quote-admin-image"><div class="quote-admin-details"><p>${safe(q.description || "Geen beschrijving")}</p><p><b>Afmetingen:</b> ${Number(q.dimensions?.length) || "—"} × ${Number(q.dimensions?.width) || "—"} × ${Number(q.dimensions?.height) || "—"} mm (L × B × H)</p><p><b>Kleur:</b> <span class="quote-color-swatch inline" style="--quote-color:${safe(q.colorHex || "#ccc")}"></span> ${safe(q.colorName || "Niet opgegeven")}</p><p><b>E-mail:</b> ${safe(q.email || "—")}</p><p><b>Status:</b> <select data-quote-status="${safe(q.id)}" ${q.orderId ? "disabled" : ""}>${(q.orderId ? ["ontvangen", "in overleg", "offerte verzonden", "geaccepteerd", "afgewezen", "omgezet naar bestelling"] : ["ontvangen", "in overleg", "offerte verzonden", "geaccepteerd", "afgewezen"]).map(st => `<option value="${safe(st)}" ${(q.status || "ontvangen") === st ? "selected" : ""}>${safe(st)}</option>`).join("")}</select></p>${q.orderId ? `<p class="quote-order-link">Omgezet naar bestelling <b>#${short(q.orderId)}</b></p>` : ""}</div></div><div class="admin-actions"><button type="button" class="secondary" data-quote-chat="${safe(q.chatId || "")}">Offertechat openen</button>${!q.orderId ? `<button type="button" class="primary" data-quote-convert="${safe(q.id)}">Omzetten naar bestelling</button>` : `<button type="button" class="secondary" data-quote-order-chat="${safe(q.chatId || "")}">Bestelchat openen</button>`}<button type="button" class="remove-item" data-quote-delete="${safe(q.id)}">Offerte verwijderen</button></div></article>`).join("") : `<div class="empty-state">Er zijn nog geen offerteaanvragen.</div>`;
+    currentQuotesCache = quotes;
+    const quoteCards = quotes.length ? quotes.map(q => `<article class="quote-admin-card"><div class="quote-admin-top"><div><p class="eyebrow">OFFERTE #${short(q.id)}</p><h4>${safe(q.title || "Eigen product")}</h4><small>${safe(q.username || "Klant")} · ${when(q.createdAt)}</small></div><span class="status-pill">${safe(q.status || "ontvangen")}</span></div><div class="quote-admin-body"><img src="${safe(q.image || "")}" alt="Aangeleverde afbeelding voor ${safe(q.title || "offerte")}" class="quote-admin-image"><div class="quote-admin-details"><p>${safe(q.description || "Geen beschrijving")}</p><p><b>Aantal:</b> ${Math.max(1, Number(q.quantity) || 1)} stuk(s)</p><p><b>Afmetingen:</b> ${Number(q.dimensions?.length) || "—"} × ${Number(q.dimensions?.width) || "—"} × ${Number(q.dimensions?.height) || "—"} mm (L × B × H)</p><p><b>Kleur:</b> <span class="quote-color-swatch inline" style="--quote-color:${safe(q.colorHex || "#ccc")}"></span> ${safe(q.colorName || "Niet opgegeven")}</p><p><b>E-mail:</b> ${safe(q.email || "—")}</p><p><b>Status:</b> <select data-quote-status="${safe(q.id)}" ${q.orderId ? "disabled" : ""}>${(q.orderId ? ["ontvangen", "in overleg", "offerte verzonden", "geaccepteerd", "afgewezen", "omgezet naar bestelling"] : ["ontvangen", "in overleg", "offerte verzonden", "geaccepteerd", "afgewezen"]).map(st => `<option value="${safe(st)}" ${(q.status || "ontvangen") === st ? "selected" : ""}>${safe(st)}</option>`).join("")}</select></p>${q.orderId ? `<p class="quote-order-link">Omgezet naar bestelling <b>#${short(q.orderId)}</b></p>` : ""}</div></div><div class="admin-actions"><button type="button" class="secondary" data-quote-pdf="${safe(q.id)}">PDF downloaden</button><button type="button" class="secondary" data-quote-chat="${safe(q.chatId || "")}">Offertechat openen</button>${!q.orderId ? `<button type="button" class="primary" data-quote-convert="${safe(q.id)}">Omzetten naar bestelling</button>` : `<button type="button" class="secondary" data-quote-order-chat="${safe(q.chatId || "")}">Bestelchat openen</button>`}<button type="button" class="remove-item" data-quote-delete="${safe(q.id)}">Offerte verwijderen</button></div></article>`).join("") : `<div class="empty-state">Er zijn nog geen offerteaanvragen.</div>`;
     target.innerHTML = `<div class="admin-toolbar"><div><h3>Offertes beheren</h3><p class="muted">Bekijk de aanvraag, afbeelding, afmetingen en chat. Zet een afgeronde offerte om naar een normale bestelling met track & trace.</p></div><span class="status-pill">${quotes.filter(q => !q.orderId).length} open</span></div>${colorManager}<h3>Offerteaanvragen (${quotes.length})</h3>${quoteCards}`;
     $("#quoteColorForm")?.addEventListener("submit", async e => {
       e.preventDefault(); const form = e.currentTarget, data = new FormData(form), name = String(data.get("name") || "").trim(), hex = String(data.get("hex") || "");
@@ -2539,6 +2785,7 @@ function quoteAdminTab(target) {
         await update(ref(db), updates); toast("Offertestatus bijgewerkt");
       } catch (err) { console.error(err); toast("Status bijwerken mislukt"); }
     });
+    target.querySelectorAll("[data-quote-pdf]").forEach(b => b.onclick = () => downloadQuotePdf(b.dataset.quotePdf));
     target.querySelectorAll("[data-quote-chat], [data-quote-order-chat]").forEach(b => b.onclick = () => b.dataset.quoteChat || b.dataset.quoteOrderChat ? openChat(b.dataset.quoteChat || b.dataset.quoteOrderChat, true) : toast("Geen chat gekoppeld."));
     target.querySelectorAll("[data-quote-convert]").forEach(b => b.onclick = () => showQuoteConversion(b.dataset.quoteConvert));
   };
@@ -2548,11 +2795,11 @@ function quoteAdminTab(target) {
 async function showQuoteConversion(quoteId) {
   const q = (await get(ref(db, `quotes/${quoteId}`))).val();
   if (!q || q.orderId) return toast("Deze offerte bestaat niet of is al omgezet.");
-  openDialog(`<p class="eyebrow">OFFERTE AFRONDEN</p><h2>Omzetten naar bestelling</h2><p class="muted">${safe(q.title)} · ${Number(q.dimensions?.length)} × ${Number(q.dimensions?.width)} × ${Number(q.dimensions?.height)} mm</p><form id="quoteConvertForm" class="stack"><label>Afgesproken productprijs (€)<input name="price" type="number" min="0.01" max="100000" step="0.01" required placeholder="Bijv. 12,50"></label><label>Afhandeling<select name="fulfillment"><option value="pickup">Ophalen · gratis</option><option value="delivery">Verzenden · ${money(SHIPPING)} verzendkosten</option></select></label><div id="quoteDeliveryFields" class="stack" hidden><p class="hint">Vul het verzendadres in zodat de bestelling op dezelfde manier kan worden afgehandeld als een gewone verzendbestelling.</p><div class="checkout-two"><label>Voornaam<input name="firstName" maxlength="60"></label><label>Achternaam<input name="lastName" maxlength="80"></label></div><div class="checkout-two"><label>Straat<input name="street" maxlength="100"></label><label>Huisnummer<input name="houseNumber" maxlength="12"></label></div><label>Toevoeging<input name="addition" maxlength="20"></label><div class="checkout-two"><label>Postcode<input name="postcode" maxlength="8" pattern="[0-9]{4}\\s?[A-Za-z]{2}"></label><label>Plaats<input name="city" maxlength="80"></label></div></div><p class="muted" id="quoteConvertTotal">Totaal wordt berekend na keuze.</p><button class="primary full">Offerte omzetten naar bestelling en track &amp; trace aanmaken</button></form>`);
+  openDialog(`<p class="eyebrow">OFFERTE AFRONDEN</p><h2>Omzetten naar bestelling</h2><p class="muted">${safe(q.title)} · ${Number(q.dimensions?.length)} × ${Number(q.dimensions?.width)} × ${Number(q.dimensions?.height)} mm</p><form id="quoteConvertForm" class="stack"><label>Afgesproken prijs per stuk (€)<input name="price" type="number" min="0.01" max="100000" step="0.01" required placeholder="Bijv. 12,50"></label><p class="hint">Aantal uit de offerte: <b>${Math.max(1, Number(q.quantity) || 1)} stuk(s)</b>. De totaalprijs wordt automatisch berekend.</p><label>Afhandeling<select name="fulfillment"><option value="pickup">Ophalen · gratis</option><option value="delivery">Verzenden · ${money(SHIPPING)} verzendkosten</option></select></label><div id="quoteDeliveryFields" class="stack" hidden><p class="hint">Vul het verzendadres in zodat de bestelling op dezelfde manier kan worden afgehandeld als een gewone verzendbestelling.</p><div class="checkout-two"><label>Voornaam<input name="firstName" maxlength="60"></label><label>Achternaam<input name="lastName" maxlength="80"></label></div><div class="checkout-two"><label>Straat<input name="street" maxlength="100"></label><label>Huisnummer<input name="houseNumber" maxlength="12"></label></div><label>Toevoeging<input name="addition" maxlength="20"></label><div class="checkout-two"><label>Postcode<input name="postcode" maxlength="8" pattern="[0-9]{4}\\s?[A-Za-z]{2}"></label><label>Plaats<input name="city" maxlength="80"></label></div></div><p class="muted" id="quoteConvertTotal">Totaal wordt berekend na keuze.</p><button class="primary full">Offerte omzetten naar bestelling en track &amp; trace aanmaken</button></form>`);
   const form = $("#quoteConvertForm"), addressBox = $("#quoteDeliveryFields"), totalLine = $("#quoteConvertTotal");
   const updateTotal = () => {
-    const method = form.elements.fulfillment.value, price = Number(form.elements.price.value) || 0, shipping = method === "delivery" ? SHIPPING : 0;
-    totalLine.innerHTML = `Verzendkosten: <b>${money(shipping)}</b> · Totaal: <b>${money(price + shipping)}</b>`;
+    const method = form.elements.fulfillment.value, price = Number(form.elements.price.value) || 0, qty = Math.max(1, Number(q.quantity) || 1), subtotal = price * qty, shipping = method === "delivery" ? SHIPPING : 0;
+    totalLine.innerHTML = `Producten (${qty} × ${money(price)}): <b>${money(subtotal)}</b> · Verzendkosten: <b>${money(shipping)}</b> · Totaal: <b>${money(subtotal + shipping)}</b>`;
     addressBox.hidden = method !== "delivery";
     addressBox.querySelectorAll("input").forEach(el => el.required = method === "delivery" && !["addition"].includes(el.name));
   };
@@ -2567,9 +2814,9 @@ async function showQuoteConversion(quoteId) {
     }
     btn.disabled = true; btn.textContent = "Bestelling aanmaken…";
     try {
-      const orderId = push(ref(db, "orders")).key, publicToken = randomToken(), now = Date.now(), shipping = method === "delivery" ? SHIPPING : 0, total = price + shipping;
-      const order = { userId: q.userId, username: q.username || "Klant", email: q.email || "", items: [{ id: `maatwerk-${quoteId}`, title: q.title, price, qty: 1, selections: [{ label: "Kleur", value: q.colorName || "Niet opgegeven" }], dimensions: q.dimensions, customDescription: q.description, quoteId }], reviewEligibleProducts: { [`maatwerk-${quoteId}`]: true }, subtotal: price, shipping, total, address, fulfillmentMethod: method, paymentMethod: "tikkie", paymentStatus: "awaiting_tikkie", status: STATUSES[0], createdAt: now, publicToken, chatId: q.chatId, customQuoteId: quoteId, note: `Maatwerkofferte: ${q.title}. ${q.description}` };
-      const msgId = push(ref(db, `chats/${q.chatId}/messages`)).key, systemText = `Je offerte is omgezet naar bestelling #${short(orderId)}. Productprijs: ${money(price)}. Verzendkosten: ${money(shipping)}. Totaal: ${money(total)}. De track & trace is beschikbaar via Mijn bestellingen.`;
+      const orderId = push(ref(db, "orders")).key, publicToken = randomToken(), now = Date.now(), quantity = Math.max(1, Number(q.quantity) || 1), subtotal = price * quantity, shipping = method === "delivery" ? SHIPPING : 0, total = subtotal + shipping;
+      const order = { userId: q.userId, username: q.username || "Klant", email: q.email || "", items: [{ id: `maatwerk-${quoteId}`, title: q.title, price, qty: quantity, selections: [{ label: "Kleur", value: q.colorName || "Niet opgegeven" }], dimensions: q.dimensions, customDescription: q.description, quoteId }], reviewEligibleProducts: { [`maatwerk-${quoteId}`]: true }, subtotal, shipping, total, address, fulfillmentMethod: method, paymentMethod: "tikkie", paymentStatus: "awaiting_tikkie", status: STATUSES[0], createdAt: now, publicToken, chatId: q.chatId, customQuoteId: quoteId, note: `Maatwerkofferte: ${q.title}. ${q.description}` };
+      const msgId = push(ref(db, `chats/${q.chatId}/messages`)).key, systemText = `Je offerte is omgezet naar bestelling #${short(orderId)}. ${quantity} × ${money(price)} per stuk. Producttotaal: ${money(subtotal)}. Verzendkosten: ${money(shipping)}. Totaal: ${money(total)}. De track & trace is beschikbaar via Mijn bestellingen.`;
       const updates = { [`orders/${orderId}`]: order, [`publicTrack/${publicToken}`]: publicTrackPayload({ ...order, id: orderId }), [`quotes/${quoteId}/status`]: "omgezet naar bestelling", [`quotes/${quoteId}/orderId`]: orderId, [`quotes/${quoteId}/convertedAt`]: now, [`chats/${q.chatId}/orderId`]: orderId, [`chats/${q.chatId}/lastMessage`]: systemText, [`chats/${q.chatId}/lastMessageAt`]: now, [`chats/${q.chatId}/messages/${msgId}`]: { sender: "system", text: systemText, createdAt: now } };
       await update(ref(db), updates); closeDialog(); toast("Offerte is omgezet naar een normale bestelling met track & trace."); state.tab = "quotes"; adminTab();
     } catch (err) { console.error("Quote conversion failed", err); toast("Omzetten naar bestelling is niet gelukt."); btn.disabled = false; btn.textContent = "Offerte omzetten naar bestelling en track & trace aanmaken"; }
@@ -4842,11 +5089,44 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape" && assistantPanel && !assistantPanel.hidden) closeShopAssistant();
 });
 
+/* ---------- welkom- en deelkortingslinks ---------- */
+function showWelcomeNotice() {
+  const notice = $("#welcomeNotice"); if (!notice) return;
+  let seen = false;
+  try { seen = localStorage.getItem("3dpsWelcomeSeen") === "1"; localStorage.setItem("3dpsWelcomeSeen", "1"); } catch { /* Zonder lokale opslag tonen we de eerste-keer-tekst. */ }
+  notice.textContent = seen ? "Welkom terug! Fijn dat je weer bij 3D Printed Shop Peel en Maas bent." : "Welkom bij 3D Printed Shop Peel en Maas! Ontdek jouw volgende 3D-print.";
+  notice.hidden = false;
+  notice.classList.remove("welcome-notice-visible");
+  requestAnimationFrame(() => notice.classList.add("welcome-notice-visible"));
+  window.setTimeout(() => { notice.classList.remove("welcome-notice-visible"); window.setTimeout(() => { notice.hidden = true; }, 350); }, 4800);
+}
+async function registerShareDiscountVisit(code) {
+  if (!code || !/^[A-Za-z0-9_-]{10,40}$/.test(code)) return;
+  try {
+    const ownerUid = (await get(ref(db, `referralCodes/${code}`))).val();
+    if (!ownerUid) return;
+    const deviceKey = await currentDeviceKey();
+    const owner = (await get(ref(db, `shareDiscountsByUid/${ownerUid}`))).val();
+    if (!owner?.code || owner.code !== code) return;
+    if (owner.ownerDeviceHashes?.[deviceKey]) return;
+    const claimRef = ref(db, `shareDiscountVisits/${code}/${deviceKey}`);
+    const existing = await get(claimRef);
+    if (existing.exists()) return;
+    // De database-regel staat alleen de eerste schrijfactie op deze code/device-combinatie toe.
+    await set(claimRef, Date.now());
+    toast("Bedankt! Je hebt iemand geholpen 1% deelkorting te verdienen.");
+  } catch (error) {
+    // Een tweede tab of dubbelklik kan tegelijk proberen te registreren; de eerste claim wint.
+    console.info("Deelkortingsbezoek is al geregistreerd of kon niet worden opgeslagen:", error?.message || error);
+  }
+}
+
 /* ---------- start ---------- */
 try { const s = JSON.parse(sessionStorage.getItem("novashopUser") || "null"); if (s?.uid && s.role === "customer") state.user = s; else if (s?.role === "admin") { sessionStorage.removeItem("novashopUser"); sessionStorage.setItem("novashopAdmin", "1"); } } catch { sessionStorage.removeItem("novashopUser"); }
 if (sessionStorage.getItem("novashopAdmin") === "1") state.admin = true;
 installForegroundChatPush().catch(error => console.warn("Voorgrondmeldingen niet gestart:", error));
 if (state.user?.uid || state.admin) syncPushForActiveAccount();
+$("#shareDiscountToggle")?.addEventListener("click", openShareDiscount);
 onValue(ref(db, "settings/maintenance"), snap => {
   const config = snap.val() || {};
   state.maintenanceActive = config.active === true;
@@ -4858,6 +5138,9 @@ if (!state.user?.uid) state.favoriteIds = readGuestFavorites();
 refreshNav(); saveCart();
 if (state.user?.uid) { const cachedUser = state.user; get(ref(db, `profiles/${cachedUser.uid}`)).then(snap => { const profile = snap.val(); if (profile?.username) setCustomer({ ...cachedUser, username: profile.username }); else usernamePrompt(cachedUser.uid, cachedUser.email, cachedUser.username || ""); }).catch(() => {}); }
 const startupParams = new URLSearchParams(location.search);
+showWelcomeNotice();
+const referralCodeFromLink = startupParams.get("deelkorting");
+if (referralCodeFromLink) { registerShareDiscountVisit(referralCodeFromLink); startupParams.delete("deelkorting"); const cleanReferralUrl = `${location.pathname}${startupParams.toString() ? `?${startupParams}` : ""}${location.hash}`; history.replaceState({}, "", cleanReferralUrl); }
 const notificationChatId = startupParams.get("openChat");
 const notificationRole = startupParams.get("openRole") === "admin" ? "admin" : "customer";
 if (notificationChatId) {
