@@ -1299,3 +1299,7 @@ body.maintenance-active>#toast{z-index:10002}
 @media(prefers-reduced-motion:reduce){.share-discount-toggle{animation:none;transition:none}.welcome-notice{transition:none}}
 
 .share-discount-cart-total{display:flex;justify-content:space-between;gap:12px;padding-top:5px;color:#245386}.share-discount-cart-total.is-final{border-top:1px solid #d5e4f6;padding-top:9px;font-weight:850;color:#163f70}
+
+/* Product pre-order palette and purchasing overview */
+.fixed-preorder-colors{display:grid;gap:10px;margin-top:12px}.fixed-preorder-colors .choice-option-row{display:grid;grid-template-columns:minmax(110px,1fr) 52px minmax(90px,130px) auto;align-items:center;gap:9px;padding:10px;border:1px solid var(--line,#ddd);border-radius:12px}.fixed-preorder-colors input[type="color"]{width:42px;height:38px;padding:2px}.fixed-preorder-colors input[type="number"]{min-width:0}.admin-row>strong{white-space:nowrap;color:var(--text,#222)}.preorder-order-label{background:#fff0d6;color:#875000;border:1px solid #efcf91}.cart-preorder-warning{display:grid;gap:7px;margin:12px 0;padding:13px 15px;border:1px solid #e8c77d;border-radius:12px;background:#fff8e9;color:#5d4318}.cart-preorder-warning small{opacity:.85}
+@media(max-width:620px){.fixed-preorder-colors .choice-option-row{grid-template-columns:minmax(0,1fr) 45px}.fixed-preorder-colors .choice-option-row input[type="number"],.fixed-preorder-colors .choice-option-row button{grid-column:auto}}

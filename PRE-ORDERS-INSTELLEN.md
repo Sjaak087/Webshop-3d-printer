@@ -1,11 +1,16 @@
-# Nooit meer op voorraad en pre-orders instellen
+# Pre-orders instellen
 
-1. Open **Sitebeheer → Filamentbeheer**.
-2. Zoek de gewenste kleur en vink **Deze kleur komt nooit meer op voorraad** aan als deze kleur definitief verdwijnt. Deze kleur wordt dan niet meer bestelbaar en eventuele pre-orderinstellingen voor die kleur worden uitgeschakeld.
-3. Per filamentkleur staat **Pre-orders per product**. Zoek het product waarvoor je vooruitbestellingen wilt toestaan.
-4. Vink **Pre-order aan** aan en vul bij **Aantal pre-orders** het maximum in. Herhaal dit alleen voor producten waarvoor pre-orders mogen.
-5. Klik onderaan de filamentkleur op **Opslaan**.
+## Pre-order per product
+1. Open **Sitebeheer → Producten** en bewerk een product.
+2. Vink **Dit product als pre-order aanbieden** aan.
+3. Vul de verwachte productiestartdatum in.
+4. Kies standaardkleuren uit Filamentbeheer of vaste kleuren voor dit product.
+5. Sla het product op.
 
-Wanneer de gewone filamentvoorraad niet genoeg is voor de volledige winkelwagenregel, kan de klant alleen bestellen als voor die combinatie van kleur en product pre-orders aanstaan en er nog voldoende pre-orderplekken zijn. Het aantal wordt bij het plaatsen van de bestelling via een Firebase-transactie verlaagd. Bij onvoldoende pre-orderplekken wordt de bestelling geweigerd. Bestellingen die als pre-order zijn geplaatst krijgen in Sitebeheer een PRE-ORDER-label.
+Pre-orderproducten hebben geen maximumaantal. De gewone filamentvoorraad wordt niet gecontroleerd en niet automatisch afgeschreven voor deze producten.
 
-Na uploaden naar GitHub publiceer je ook `database.rules.json` via Firebase Console → Realtime Database → Rules.
+## Vaste pre-orderkleuren
+Kies **Vaste kleuren voor dit product** om maximaal tien kleurvarianten vast te leggen. Vul per kleur de naam, kleurcode en benodigde grammen per product in. Klanten kunnen alleen uit deze ingestelde kleuren kiezen. De gramhoeveelheden zijn bedoeld voor het inkoopoverzicht.
+
+## Filament inkopen
+Open **Sitebeheer → Te bestellen filament**. Daar worden geplaatste pre-orderregels samengevoegd per standaardkleur of vaste productkleur. De getoonde hoeveelheid is het berekende totaal aan gram op basis van de bestelde aantallen.

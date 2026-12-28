@@ -326,7 +326,9 @@ const filamentGramsFor = p => Math.max(0, Number(p?.filamentGramsPerUnit) || 0);
 const optionGroupsOf = p => {
   const groups = storedOptionGroupsOf(p);
   const colors = activeFilaments();
-  if (colors.length) {
+  if (p?.preorderFixedColors === true && Array.isArray(p.preorderColors) && p.preorderColors.length) {
+    groups.push({ id: "filament-colors", filamentGroup: true, fixedPreorderGroup: true, label: "Vaste pre-orderkleuren", options: p.preorderColors.filter(c => c && c.name && validColorHex(c.hex)).map((color, index) => ({ name: String(color.name).trim(), priceDelta: 0, colorHex: normalizeColorHex(color.hex), fixedColorId: String(color.id || `fixed-${index}`), fixedGrams: Math.max(0, Number(color.grams) || 0), preorder: true, soldOut: false })) });
+  } else if (colors.length) {
     const gramsNeeded = filamentGramsFor(p);
     groups.push({
       id: "filament-colors", filamentGroup: true, label: "Filamentkleur",
@@ -334,9 +336,9 @@ const optionGroupsOf = p => {
         name: String(color.name || "Filamentkleur").trim(), priceDelta: 0,
         colorHex: filamentHexOf(color), filamentId: color.id,
         restockDate: String(color.restockDate || ""), restockUnknown: color.restockUnknown === true, neverRestock: color.neverRestock === true,
-        preorder: gramsNeeded > 0 && Number(color.gramsAvailable || 0) < gramsNeeded && preorderConfigFor(color, p).enabled && preorderConfigFor(color, p).stock > 0,
-        preorderStock: preorderConfigFor(color, p).stock,
-        soldOut: (Number(color.gramsAvailable || 0) <= 0 || (gramsNeeded > 0 && Number(color.gramsAvailable || 0) < gramsNeeded)) && (color.neverRestock === true || !(preorderConfigFor(color, p).enabled && preorderConfigFor(color, p).stock > 0))
+        preorder: p?.preorderEnabled === true || (gramsNeeded > 0 && Number(color.gramsAvailable || 0) < gramsNeeded && preorderConfigFor(color, p).enabled && preorderConfigFor(color, p).stock > 0),
+        preorderStock: p?.preorderEnabled === true ? null : preorderConfigFor(color, p).stock,
+        soldOut: p?.preorderEnabled !== true && (Number(color.gramsAvailable || 0) <= 0 || (gramsNeeded > 0 && Number(color.gramsAvailable || 0) < gramsNeeded)) && (color.neverRestock === true || !(preorderConfigFor(color, p).enabled && preorderConfigFor(color, p).stock > 0))
       }))
     });
   }
@@ -929,7 +931,7 @@ function cartIssue(c) {
   const p = state.products.find(x => x.id === c.id); if (!p) return "Niet meer beschikbaar";
   if (isSoldOut(p)) return "Uitverkocht";
   const requiredGrams = filamentGramsFor(p) * Math.max(1, Number(c.qty) || 1);
-  if (requiredGrams > 0) {
+  if (p.preorderEnabled !== true && requiredGrams > 0) {
     const filamentChoice = selectionsOf(c).find(choice => choice.filamentId);
     if (!filamentChoice) return "Kies een filamentkleur";
     const filament = state.filaments.find(item => item.id === filamentChoice.filamentId && item.active !== false);
@@ -981,7 +983,7 @@ function addCart(id, selections = [], modelColors = []) {
   const nextQty = (it?.qty || 0) + 1;
   const gramNeed = filamentGramsFor(p) * nextQty;
   const selectedFilament = chosen.find(choice => choice.filamentId);
-  if (gramNeed > 0) {
+  if (gramNeed > 0 && p.preorderEnabled !== true && !chosen.some(choice => choice.fixedColorId)) {
     const filament = state.filaments.find(item => item.id === selectedFilament?.filamentId && item.active !== false);
     if (!filament) return toast("Deze filamentkleur is niet meer beschikbaar.");
     const preorder = preorderConfigFor(filament, p);
@@ -989,10 +991,10 @@ function addCart(id, selections = [], modelColors = []) {
     const preorderNeeded = Math.max(0, nextQty - normalUnits);
     if (preorderNeeded > 0 && !(preorder.enabled && preorder.stock >= preorderNeeded)) return toast(preorder.enabled ? `Er zijn nog ${preorder.stock} pre-order(s) beschikbaar voor deze kleur.` : `Niet genoeg filament voor ${nextQty} stuk(s) van dit product.`);
   }
-  const selectedFilamentForOrder = state.filaments.find(item => item.id === selectedFilament?.filamentId);
+  const selectedFilamentForOrder = p.preorderEnabled === true ? null : state.filaments.find(item => item.id === selectedFilament?.filamentId);
   const normalUnitsForOrder = selectedFilamentForOrder ? Math.min(nextQty, Math.floor((Number(selectedFilamentForOrder.gramsAvailable || 0) + 0.000001) / Math.max(0.000001, filamentGramsFor(p)))) : nextQty;
   const willPreorder = !!(selectedFilamentForOrder && nextQty > normalUnitsForOrder && preorderConfigFor(selectedFilamentForOrder, p).enabled);
-  const savedSelections = chosen.map(choice => ({ ...choice, ...(choice.filamentId ? { preorder: willPreorder } : {}) }));
+  const savedSelections = chosen.map(choice => ({ ...choice, ...(p.preorderEnabled === true ? { preorder: true } : choice.filamentId ? { preorder: willPreorder } : {}) }));
   if (it) { it.qty = nextQty; it.selections = savedSelections; }
   else state.cart.push({ id, title: p.title, basePrice: Number(p.price), price: itemPrice, selections: savedSelections, ...(normalizedModelColors.length ? { modelColors: normalizedModelColors } : {}), qty: 1 });
   saveCart(); toast("Toegevoegd aan je winkelwagen");
@@ -1166,7 +1168,7 @@ function renderProducts() {
     const out = isSoldOut(p), groups = optionGroupsOf(p), images = productImages(p), image = images[0];
     return `<article class="product-card ${out ? "sold-out" : ""}">
       <a class="product-open" href="${safe(productPageUrl(p.id))}" data-open="${safe(p.id)}" aria-label="Bekijk ${safe(p.title)}">
-        <div class="product-image">${image ? `<div class="product-image-loader" role="status" aria-label="Product wordt geladen"><div class="a1-loader"><div class="a1-loader-scene"><div class="a1-loader-brand"><span class="a1-status-dot"></span>BAMBU LAB <b>A1 MINI</b></div>${a1MiniPrinterMarkup()}<span class="a1-loader-caption">Product wordt geprint…</span><span class="a1-loader-subline">Printkop beweegt · laag voor laag</span></div></div></div><img class="product-image-source" loading="lazy" decoding="async" src="${safe(image)}" alt="${safe(p.title)}">` : `<span class="product-placeholder"><i data-lucide="box"></i></span>`}${out ? `<span class="sold-badge">Uitverkocht</span>` : ""}${productIsNew(p) ? `<span class="status-pill product-new-badge">NIEUW</span>` : ""}${productIsBestseller(p) ? `<span class="status-pill bestseller-badge">BESTSELLER</span>` : ""}${images.length > 1 ? `<span class="image-count"><i data-lucide="images"></i> ${images.length}</span>` : ""}</div>
+        <div class="product-image">${image ? `<div class="product-image-loader" role="status" aria-label="Product wordt geladen"><div class="a1-loader"><div class="a1-loader-scene"><div class="a1-loader-brand"><span class="a1-status-dot"></span>BAMBU LAB <b>A1 MINI</b></div>${a1MiniPrinterMarkup()}<span class="a1-loader-caption">Product wordt geprint…</span><span class="a1-loader-subline">Printkop beweegt · laag voor laag</span></div></div></div><img class="product-image-source" loading="lazy" decoding="async" src="${safe(image)}" alt="${safe(p.title)}">` : `<span class="product-placeholder"><i data-lucide="box"></i></span>`}${out ? `<span class="sold-badge">Uitverkocht</span>` : ""}${p.preorderEnabled === true ? `<span class="status-pill preorder-order-label">PRE-ORDER</span>` : ""}${productIsNew(p) ? `<span class="status-pill product-new-badge">NIEUW</span>` : ""}${productIsBestseller(p) ? `<span class="status-pill bestseller-badge">BESTSELLER</span>` : ""}${images.length > 1 ? `<span class="image-count"><i data-lucide="images"></i> ${images.length}</span>` : ""}</div>
         <div class="product-info"><h3>${safe(p.title)}</h3>${categoryLabel(p.categoryId) ? `<span class="product-category-chip">${safe(categoryLabel(p.categoryId))}</span>` : ""}${productRatingSummary(p.id)}<strong>${money(p.price)}</strong>${groups.length ? `<small class="product-options-hint">${groups.length} ${groups.length === 1 ? "keuze" : "keuzes"} mogelijk</small>` : ""}${productRestockSummary(p)}</div>
       </a>
       <button type="button" class="product-favorite ${state.favoriteIds.has(p.id) ? "is-favorite" : ""}" data-favorite="${safe(p.id)}" aria-label="${state.favoriteIds.has(p.id) ? "Verwijder uit favorieten" : "Voeg toe aan favorieten"}" aria-pressed="${state.favoriteIds.has(p.id)}"><i data-lucide="heart"></i></button>
@@ -1240,6 +1242,7 @@ function showProduct(id) {
       <div class="detail-content">
         <p class="eyebrow">PRODUCTDETAILS</p><h2>${safe(p.title)}</h2>
         <div class="detail-price">${money(total)}</div>
+        ${p.preorderEnabled === true ? `<aside class="cart-preorder-warning"><b>PRE-ORDER · PRODUCTIE OP BESTELLING</b><span>Dit product kan onbeperkt vooraf besteld worden. De normale filamentvoorraad wordt niet gecontroleerd.</span><span>Verwachte start productie: ${p.preorderStartDate ? safe(formatRestockDate(p.preorderStartDate)) : "datum nog niet ingesteld"}.</span></aside>` : ""}
         <p class="description">${safe(p.description || "Een uniek product, met zorg gemaakt. Stel hieronder jouw uitvoering samen.")}</p>
         ${out ? `<div class="sold-note">Dit product is uitverkocht.${productRestockSummary(p) ? `<span class="product-restock-detail">${productRestockSummary(p)}</span>` : ""}</div>` : ""}
         ${groups.length && !out ? `<div class="option-wizard">
@@ -1252,7 +1255,7 @@ function showProduct(id) {
                 const restockInfo = current.filamentGroup && o.soldOut ? filamentRestockText(o) : "";
                 return `<button type="button" class="option-choice ${active ? "active" : ""}" data-choice="${i}" ${o.soldOut ? "disabled" : ""}>
                   <span class="option-choice-title">${validColorHex(o.colorHex) ? `<i class="product-option-swatch" style="--option-color:${safe(normalizeColorHex(o.colorHex))}" aria-label="Kleurvoorbeeld"></i>` : ""}<b>${safe(o.name)}</b>${current.filamentGroup && o.filamentId && producibleCountForColor(state.filaments.find(f => f.id === o.filamentId), p) !== null ? `<span class="color-capacity-badge">Nog ${producibleCountForColor(state.filaments.find(f => f.id === o.filamentId), p)} te maken</span>` : ""}</span>
-                  <small>${deltaText(o.priceDelta)}${o.preorder ? ` · Pre-order · nog ${o.preorderStock} beschikbaar` : o.neverRestock ? " · Komt niet meer terug" : o.soldOut ? " · Uitverkocht" : ""}</small>
+                  <small>${deltaText(o.priceDelta)}${o.fixedColorId ? ` · Vaste pre-orderkleur · ${Number(o.fixedGrams) || 0} g per stuk` : o.preorder ? ` · Pre-order · nog ${o.preorderStock} beschikbaar` : o.neverRestock ? " · Komt niet meer terug" : o.soldOut ? " · Uitverkocht" : ""}</small>
                   ${restockInfo ? `<small class="option-restock-info">${safe(restockInfo)}</small>` : ""}
                 </button>`;
               }).join("")}</div>`}
@@ -1610,7 +1613,7 @@ function showProduct(id) {
     content.querySelectorAll("[data-image]").forEach(b => b.onclick = () => { activeImage = Number(b.dataset.image); render(); });
     content.querySelectorAll("[data-choice]").forEach(b => b.onclick = () => {
       const option = current.options[Number(b.dataset.choice)];
-      chosen[step] = { label: current.label, value: option.name, priceDelta: Number(option.priceDelta) || 0, ...(validColorHex(option.colorHex) ? { colorHex: normalizeColorHex(option.colorHex) } : {}), ...(option.filamentId ? { filamentId: option.filamentId } : {}), ...(option.preorder ? { preorder: true } : {}) };
+      chosen[step] = { label: current.label, value: option.name, priceDelta: Number(option.priceDelta) || 0, ...(validColorHex(option.colorHex) ? { colorHex: normalizeColorHex(option.colorHex) } : {}), ...(option.filamentId ? { filamentId: option.filamentId } : {}), ...(option.fixedColorId ? { fixedColorId: option.fixedColorId, fixedGrams: Number(option.fixedGrams) || 0 } : {}), ...(option.preorder ? { preorder: true } : {}) };
       chosen = chosen.slice(0, step + 1); render();
     });
     $("#productCustomText")?.addEventListener("input", event => {
@@ -1808,6 +1811,19 @@ async function reserveInventory(items) {
     if (!rawProduct) throw new Error(`Product ${item.title || "onbekend"} bestaat niet meer.`);
     const product = { ...rawProduct, id: item.id };
     const gramsPerUnit = Math.max(0, Number(product.filamentGramsPerUnit) || 0);
+    const fixedSelection = selectionsOf(item).find(choice => choice.fixedColorId);
+    if (fixedSelection) {
+      item.preorder = true;
+      item.preorderQty = Math.max(1, Number(item.qty) || 1);
+      item.preorderStartDate = product.preorderStartDate || null;
+      continue;
+    }
+    if (product.preorderEnabled === true) {
+      item.preorder = true;
+      item.preorderQty = Math.max(1, Number(item.qty) || 1);
+      item.preorderStartDate = product.preorderStartDate || null;
+      continue;
+    }
     if (!gramsPerUnit) continue;
     const selected = selectionsOf(item).find(choice => choice.filamentId);
     if (!selected?.filamentId) throw new Error(`Kies eerst een filamentkleur voor ${product.title || item.title}.`);
@@ -2630,7 +2646,7 @@ function filamentTab(target) {
 
 function adminPanel() {
   if (!state.admin) return openAdminLogin();
-  openDialog(`<div class="admin-head"><div><p class="eyebrow">3D PRINTED SHOP PEEL EN MAAS</p><h2>Sitebeheer</h2></div><span class="admin-label">BEHEERDER</span></div><div class="tabs admin-tabs"><button data-tab="dashboard">Dashboard</button><button data-tab="analytics">Statistieken</button><button data-tab="products">Producten</button><button data-tab="filament">Filamentbeheer</button><button data-tab="categories">Categorieën</button><button data-tab="orders">Track & trace</button><button data-tab="myorders">Mijn bestellingen</button><button data-tab="history">Bestellingen</button><button data-tab="agenda">Agenda</button><button data-tab="chats">Chats</button><button data-tab="quotes">Offertes</button><button data-tab="camera">Camera</button><button data-tab="contact">Contactpagina</button><button data-tab="maintenance">Onderhoud</button><button id="adminLogout">Uitloggen</button></div><div id="adminContent"></div>`);
+  openDialog(`<div class="admin-head"><div><p class="eyebrow">3D PRINTED SHOP PEEL EN MAAS</p><h2>Sitebeheer</h2></div><span class="admin-label">BEHEERDER</span></div><div class="tabs admin-tabs"><button data-tab="dashboard">Dashboard</button><button data-tab="analytics">Statistieken</button><button data-tab="products">Producten</button><button data-tab="filament">Filamentbeheer</button><button data-tab="preorder-demand">Te bestellen filament</button><button data-tab="categories">Categorieën</button><button data-tab="orders">Track & trace</button><button data-tab="myorders">Mijn bestellingen</button><button data-tab="history">Bestellingen</button><button data-tab="agenda">Agenda</button><button data-tab="chats">Chats</button><button data-tab="quotes">Offertes</button><button data-tab="camera">Camera</button><button data-tab="contact">Contactpagina</button><button data-tab="maintenance">Onderhoud</button><button id="adminLogout">Uitloggen</button></div><div id="adminContent"></div>`);
   $("#adminLogout").onclick = logoutAdmin;
   content.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { state.tab = b.dataset.tab; adminTab(); });
   adminTab();
@@ -2981,6 +2997,36 @@ function analyticsTab(target) {
   listen(ref(db, "settings/filaments"), snap => { filaments = toList(snap); draw(); });
 }
 
+function preorderDemandTab(target) {
+  target.innerHTML = firebaseLoadingMarkup("Pre-orderbestellingen laden…");
+  listen(ref(db, "orders"), snap => {
+    const orders = toList(snap);
+    const demand = new Map();
+    for (const order of orders) for (const item of (order.items || [])) {
+      if (!item.preorder) continue;
+      const product = state.products.find(p => p.id === item.id) || {};
+      const qty = Math.max(1, Number(item.preorderQty || item.qty) || 1);
+      const fixed = selectionsOf(item).find(c => c.fixedColorId);
+      if (fixed) {
+        const config = (product.preorderColors || []).find(c => String(c.id) === String(fixed.fixedColorId));
+        const grams = Math.max(0, Number(config?.grams ?? fixed.fixedGrams) || 0) * qty;
+        const key = `fixed:${item.id}:${fixed.fixedColorId}`;
+        const row = demand.get(key) || { name: fixed.value || fixed.name || "Vaste kleur", product: product.title || item.title, grams: 0, orders: 0 };
+        row.grams += grams; row.orders += qty; demand.set(key, row);
+      } else {
+        const selected = selectionsOf(item).find(c => c.filamentId);
+        if (!selected) continue;
+        const grams = Math.max(0, Number(product.filamentGramsPerUnit) || 0) * qty;
+        const key = `standard:${selected.filamentId}`;
+        const row = demand.get(key) || { name: selected.value || "Standaardkleur", product: "Meerdere producten", grams: 0, orders: 0 };
+        row.grams += grams; row.orders += qty; demand.set(key, row);
+      }
+    }
+    const rows = [...demand.values()].sort((a,b) => a.name.localeCompare(b.name, "nl"));
+    target.innerHTML = `<div class="admin-toolbar"><div><h3>Te bestellen filament</h3><p class="muted">Benodigd filament voor geplaatste pre-orders. De gewone voorraad wordt hierbij niet gebruikt.</p></div><span class="status-pill">${rows.length} kleuren</span></div>${rows.length ? rows.map(row => `<div class="admin-row"><div><b>${safe(row.name)}</b><small>${safe(row.product)} · ${row.orders} pre-orderstuk(s)</small></div><strong>${Math.ceil(row.grams)} gram bestellen</strong></div>`).join("") : `<div class="empty-state">Er zijn nog geen pre-orderbestellingen waarvoor filament besteld moet worden.</div>`}`;
+  }, error => { console.error("Pre-order demand could not be loaded", error); target.innerHTML = `<p class="hint">Pre-ordergegevens konden niet worden geladen.</p>`; });
+}
+
 function adminTab() {
   content.querySelectorAll("[data-tab]").forEach(x => x.classList.toggle("active", x.dataset.tab === state.tab));
   cleanup(); const target = $("#adminContent"); if (!target) return;
@@ -2988,6 +3034,7 @@ function adminTab() {
   if (state.tab === "dashboard") dashboardTab(target);
   else if (state.tab === "analytics") analyticsTab(target);
   else if (state.tab === "filament") filamentTab(target);
+  else if (state.tab === "preorder-demand") preorderDemandTab(target);
   else if (state.tab === "products") {
     let ps = [];
     const drawProducts = () => {
@@ -3715,6 +3762,13 @@ async function productEditor(id = null) {
         <label>Filamentverbruik per productstuk (gram)<input id="pFilamentGrams" type="number" min="0" max="100000" step="0.1" value="${Math.max(0, Number(p.filamentGramsPerUnit) || 0)}" placeholder="Bijv. 85"></label>
         <small class="hint">Dit aantal is nooit zichtbaar voor klanten. Bij elke bestelling wordt dit aantal gram afgetrokken van de voorraad van de gekozen filamentkleur. Een kleur is automatisch uitverkocht als er minder gram beschikbaar is dan dit product nodig heeft.</small>
       </fieldset>
+      <fieldset class="opt-editor"><legend>Pre-orderinstellingen</legend>
+        <label class="check"><input type="checkbox" id="pPreorderEnabled" ${p.preorderEnabled === true ? "checked" : ""}> Dit product als pre-order aanbieden</label>
+        <label>Verwachte startdatum productie<input id="pPreorderStartDate" type="date" value="${safe(p.preorderStartDate || "")}"></label>
+        <label>Welke kleuren mogen klanten kiezen?<select id="pPreorderColorMode"><option value="standard" ${p.preorderFixedColors === true ? "" : "selected"}>Standaardkleuren uit Filamentbeheer</option><option value="fixed" ${p.preorderFixedColors === true ? "selected" : ""}>Vaste kleuren voor dit product (niet wijzigbaar)</option></select></label>
+        <div id="pPreorderColorsEditor"></div>
+        <small class="hint">Bij een pre-order is het aantal bestellingen onbeperkt en wordt de gewone filamentvoorraad niet gecontroleerd of afgeschreven. Vaste kleuren worden voor klanten vergrendeld op dit product. Geef per kleur het benodigde aantal gram op; dit wordt opgeteld in Te bestellen filament.</small>
+      </fieldset>
       <fieldset class="opt-editor"><legend>Productopties en prijsaanpassingen</legend>
         <div class="choice-copy-row"><label>Product om live mee te koppelen<select id="copyOptionsFrom"><option value="">Selecteer een product…</option>${availableProducts.filter(source => source.id !== id && storedOptionGroupsOf(source).length).map(source => `<option value="${safe(source.id)}">${safe(source.title)}</option>`).join("")}</select></label><button type="button" class="secondary" id="copyOptionsBtn">Live koppelen</button></div>
         <p id="optionLinkStatus" class="hint">${linkedOptionSetId ? "Dit product gebruikt een gedeelde keuzeset. Wijzigingen worden voor alle gekoppelde producten gepubliceerd zodra je opslaat." : "Dit product heeft eigen keuzes. Kies een ander product en gebruik Live koppelen om dezelfde keuzes voortaan samen te beheren."}</p>
@@ -3773,6 +3827,18 @@ async function productEditor(id = null) {
       : "Dit product heeft eigen keuzes. Koppel het aan een ander product om één gedeelde keuzeset te gebruiken.";
     if (unlink) unlink.hidden = !linkedOptionSetId;
   };
+  let preorderColors = Array.isArray(p.preorderColors) ? p.preorderColors.map((c, i) => ({ id: c.id || `fixed-${i}`, name: c.name || "", hex: c.hex || "#808080", grams: Number(c.grams) || 0 })) : [];
+  const preorderMode = $("#pPreorderColorMode"), preorderEditor = $("#pPreorderColorsEditor");
+  const drawPreorderColors = () => {
+    if (!preorderEditor) return;
+    preorderEditor.innerHTML = preorderMode.value !== "fixed" ? `<p class="hint">Klanten kiezen uit de actieve standaardkleuren in Filamentbeheer.</p>` : `<div class="fixed-preorder-colors">${preorderColors.map((c, i) => `<div class="choice-option-row" data-fixed-color="${i}"><input class="fixed-color-name" maxlength="50" placeholder="Kleurnaam" value="${safe(c.name)}"><input class="fixed-color-hex" type="color" value="${safe(validColorHex(c.hex) ? c.hex : "#808080")}" aria-label="Kleur"><input class="fixed-color-grams" type="number" min="0" max="100000" step="0.1" placeholder="Gram" value="${Number(c.grams) || 0}" aria-label="Gram per product"><button type="button" class="remove-item" data-fixed-remove="${i}">Verwijder</button></div>`).join("")}<button type="button" class="secondary" id="addFixedPreorderColor" ${preorderColors.length >= 10 ? "disabled" : ""}>+ Kleur toevoegen (${preorderColors.length}/10)</button></div>`;
+    preorderEditor.querySelectorAll(".fixed-color-name").forEach(el => el.oninput = () => preorderColors[Number(el.closest("[data-fixed-color]").dataset.fixedColor)].name = el.value);
+    preorderEditor.querySelectorAll(".fixed-color-hex").forEach(el => el.oninput = () => preorderColors[Number(el.closest("[data-fixed-color]").dataset.fixedColor)].hex = el.value);
+    preorderEditor.querySelectorAll(".fixed-color-grams").forEach(el => el.oninput = () => preorderColors[Number(el.closest("[data-fixed-color]").dataset.fixedColor)].grams = Number(el.value) || 0);
+    preorderEditor.querySelectorAll("[data-fixed-remove]").forEach(el => el.onclick = () => { preorderColors.splice(Number(el.dataset.fixedRemove), 1); drawPreorderColors(); });
+    $("#addFixedPreorderColor")?.addEventListener("click", () => { if (preorderColors.length < 10) { preorderColors.push({ id: `fixed-${Date.now()}`, name: "", hex: "#808080", grams: 0 }); drawPreorderColors(); } });
+  };
+  preorderMode.onchange = drawPreorderColors; drawPreorderColors();
   drawImages(); drawGroups(); updateOptionLinkStatus();
   const customTextToggle = $("#pCustomTextEnabled"), customTextTitle = $("#pCustomTextLabel");
   customTextToggle.onchange = () => { customTextTitle.disabled = !customTextToggle.checked; };
@@ -3852,9 +3918,14 @@ async function productEditor(id = null) {
     if (customTextEnabled && customTextLabel.toLocaleLowerCase("nl") === "filamentkleur") return toast("Gebruik voor het tekstveld een andere titel dan Filamentkleur.");
     const filamentGramsPerUnit = Number($("#pFilamentGrams").value || 0);
     if (!Number.isFinite(filamentGramsPerUnit) || filamentGramsPerUnit < 0 || filamentGramsPerUnit > 100000) return toast("Vul een geldig gramverbruik in (0 tot 100.000 gram).");
+    if ($("#pPreorderColorMode").value === "fixed") {
+      if (!$("#pPreorderEnabled").checked) return toast("Vaste kleuren zijn in deze versie alleen beschikbaar wanneer pre-order aanstaat.");
+      if (!preorderColors.length || preorderColors.length > 10 || preorderColors.some(c => !String(c.name || "").trim() || !Number.isFinite(Number(c.grams)) || Number(c.grams) < 0)) return toast("Vul voor 1 tot 10 vaste kleuren een naam en geldig gramverbruik in.");
+    }
+    if ($("#pPreorderEnabled").checked && !$("#pPreorderStartDate").value) return toast("Vul de verwachte productiestartdatum voor de pre-order in.");
     const btn = $("#pSave"); btn.disabled = true; btn.textContent = "Opslaan…";
     const now = Date.now();
-    const data = { title: $("#pTitle").value.trim(), price, description: $("#pDescription").value.trim(), image: images[0] || "", images: images.slice(0, 3), model3d: model3d || null, arEnabled: !!model3d && $("#pAREnabled").checked, active: true, categoryId: $("#pCategory").value || null, soldOut: $("#pSoldOut").checked, filamentGramsPerUnit: Math.round(filamentGramsPerUnit * 10) / 10, customTextEnabled, customTextLabel: customTextEnabled ? customTextLabel : "", stockTracked: null, stockQuantity: null, lowStockThreshold: null, optionSetId: linkedOptionSetId || null, optionGroups: linkedOptionSetId ? null : (optionGroups.length ? optionGroups : null), optionLabel: null, options: null, updatedAt: now };
+    const data = { title: $("#pTitle").value.trim(), price, description: $("#pDescription").value.trim(), image: images[0] || "", images: images.slice(0, 3), model3d: model3d || null, arEnabled: !!model3d && $("#pAREnabled").checked, active: true, categoryId: $("#pCategory").value || null, soldOut: $("#pSoldOut").checked, filamentGramsPerUnit: Math.round(filamentGramsPerUnit * 10) / 10, preorderEnabled: $("#pPreorderEnabled").checked, preorderStartDate: $("#pPreorderStartDate").value || null, preorderFixedColors: $("#pPreorderColorMode").value === "fixed", preorderColors: $("#pPreorderColorMode").value === "fixed" ? preorderColors.map((c, i) => ({ id: c.id || `fixed-${i}`, name: String(c.name || "").trim(), hex: normalizeColorHex(c.hex) || "#808080", grams: Math.max(0, Number(c.grams) || 0) })).filter(c => c.name) : [], customTextEnabled, customTextLabel: customTextEnabled ? customTextLabel : "", stockTracked: null, stockQuantity: null, lowStockThreshold: null, optionSetId: linkedOptionSetId || null, optionGroups: linkedOptionSetId ? null : (optionGroups.length ? optionGroups : null), optionLabel: null, options: null, updatedAt: now };
     try {
       const productId = draftProductId;
       const writes = Object.fromEntries(Object.entries(data).map(([key, value]) => [`products/${productId}/${key}`, value]));
