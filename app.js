@@ -326,8 +326,10 @@ const filamentGramsFor = p => Math.max(0, Number(p?.filamentGramsPerUnit) || 0);
 const optionGroupsOf = p => {
   const groups = storedOptionGroupsOf(p);
   const colors = activeFilaments();
+  // Bij vaste productkleuren worden alle ingestelde filamentkleuren gebruikt.
+  // Ze zijn informatie voor de klant, geen keuzestap in de configurator.
   if (p?.preorderFixedColors === true && Array.isArray(p.preorderColors) && p.preorderColors.length) {
-    groups.push({ id: "filament-colors", filamentGroup: true, fixedPreorderGroup: true, label: "Vaste pre-orderkleuren", options: p.preorderColors.filter(c => c && c.name && validColorHex(c.hex)).map((color, index) => ({ name: String(color.name).trim(), priceDelta: 0, colorHex: normalizeColorHex(color.hex), fixedColorId: String(color.id || `fixed-${index}`), fixedGrams: Math.max(0, Number(color.grams) || 0), preorder: true, soldOut: false })) });
+    // Geen filamentkleur-keuzestap tonen; de vaste kleuren worden apart getoond.
   } else if (colors.length) {
     const gramsNeeded = filamentGramsFor(p);
     groups.push({
@@ -1242,7 +1244,8 @@ function showProduct(id) {
       <div class="detail-content">
         <p class="eyebrow">PRODUCTDETAILS</p><h2>${safe(p.title)}</h2>
         <div class="detail-price">${money(total)}</div>
-        ${p.preorderEnabled === true ? `<aside class="cart-preorder-warning"><b>PRE-ORDER · PRODUCTIE OP BESTELLING</b><span>Dit product kan onbeperkt vooraf besteld worden. De normale filamentvoorraad wordt niet gecontroleerd.</span><span>Verwachte start productie: ${p.preorderStartDate ? safe(formatRestockDate(p.preorderStartDate)) : "datum nog niet ingesteld"}.</span></aside>` : ""}
+        ${p.preorderEnabled === true ? `<aside class="cart-preorder-warning"><b>PRE-ORDER · PRODUCTIE OP BESTELLING</b><span>Dit product kan onbeperkt vooraf besteld worden. De normale filamentvoorraad wordt niet gecontroleerd of afgeschreven.</span><span>Verwachte start productie: ${p.preorderStartDate ? safe(formatRestockDate(p.preorderStartDate)) : "datum nog niet ingesteld"}.</span></aside>` : ""}
+        ${p.preorderFixedColors === true && Array.isArray(p.preorderColors) && p.preorderColors.length ? `<section class="fixed-product-colors"><b>Vaste filamentkleuren voor dit product</b><p>Dit product wordt in de onderstaande kleuren gemaakt. Deze kleuren kunnen niet worden aangepast.</p><div class="fixed-product-color-list">${p.preorderColors.map(color => { const filament = state.filaments.find(f => f.id === color.filamentId && f.active !== false); return filament ? `<span class="fixed-product-color"><i class="product-option-swatch inline" style="--option-color:${safe(filamentHexOf(filament) || "#808080")}"></i>${safe(filament.name)} <small>${Math.max(0, Number(color.grams) || 0)} g</small></span>` : ""; }).join("")}</div></section>` : ""}
         <p class="description">${safe(p.description || "Een uniek product, met zorg gemaakt. Stel hieronder jouw uitvoering samen.")}</p>
         ${out ? `<div class="sold-note">Dit product is uitverkocht.${productRestockSummary(p) ? `<span class="product-restock-detail">${productRestockSummary(p)}</span>` : ""}</div>` : ""}
         ${groups.length && !out ? `<div class="option-wizard">
@@ -1640,7 +1643,12 @@ function showProduct(id) {
 $("#cartBtn").onclick = showCart;
 function cartPreorderNotice(item) {
   const product = state.products.find(product => product.id === item.id);
-  if (!product || filamentGramsFor(product) <= 0) return "";
+  if (!product) return "";
+  if (product.preorderEnabled === true) {
+    const colors = product.preorderFixedColors === true ? (product.preorderColors || []).map(c => state.filaments.find(f => f.id === c.filamentId)?.name).filter(Boolean).join(", ") : "de gekozen kleur uit Filamentbeheer";
+    return `<div class="cart-preorder-warning" role="note"><b>⚠ PRE-ORDER · PRODUCTIE OP BESTELLING</b><span>Deze bestelling wordt als pre-order verwerkt. Er wordt geen filamentvoorraad afgeschreven.</span>${colors ? `<span>Filament: ${safe(colors)}</span>` : ""}<span>Verwachte start productie: ${product.preorderStartDate ? safe(formatRestockDate(product.preorderStartDate)) : "datum nog niet ingesteld"}.</span></div>`;
+  }
+  if (filamentGramsFor(product) <= 0) return "";
   const choice = selectionsOf(item).find(selection => selection.filamentId);
   if (!choice) return "";
   const filament = state.filaments.find(entry => entry.id === choice.filamentId && entry.active !== false);
@@ -3006,19 +3014,22 @@ function preorderDemandTab(target) {
       if (!item.preorder) continue;
       const product = state.products.find(p => p.id === item.id) || {};
       const qty = Math.max(1, Number(item.preorderQty || item.qty) || 1);
-      const fixed = selectionsOf(item).find(c => c.fixedColorId);
-      if (fixed) {
-        const config = (product.preorderColors || []).find(c => String(c.id) === String(fixed.fixedColorId));
-        const grams = Math.max(0, Number(config?.grams ?? fixed.fixedGrams) || 0) * qty;
-        const key = `fixed:${item.id}:${fixed.fixedColorId}`;
-        const row = demand.get(key) || { name: fixed.value || fixed.name || "Vaste kleur", product: product.title || item.title, grams: 0, orders: 0 };
-        row.grams += grams; row.orders += qty; demand.set(key, row);
+      if (product.preorderFixedColors === true && Array.isArray(product.preorderColors) && product.preorderColors.length) {
+        for (const config of product.preorderColors) {
+          const filament = state.filaments.find(f => f.id === config.filamentId);
+          if (!filament) continue;
+          const grams = Math.max(0, Number(config.grams) || 0) * qty;
+          const key = `filament:${config.filamentId}`;
+          const row = demand.get(key) || { name: filament.name || "Filamentkleur", product: product.title || item.title, grams: 0, orders: 0 };
+          row.grams += grams; row.orders += qty; demand.set(key, row);
+        }
       } else {
         const selected = selectionsOf(item).find(c => c.filamentId);
         if (!selected) continue;
+        const filament = state.filaments.find(f => f.id === selected.filamentId);
         const grams = Math.max(0, Number(product.filamentGramsPerUnit) || 0) * qty;
-        const key = `standard:${selected.filamentId}`;
-        const row = demand.get(key) || { name: selected.value || "Standaardkleur", product: "Meerdere producten", grams: 0, orders: 0 };
+        const key = `filament:${selected.filamentId}`;
+        const row = demand.get(key) || { name: filament?.name || selected.value || "Standaardkleur", product: "Meerdere producten", grams: 0, orders: 0 };
         row.grams += grams; row.orders += qty; demand.set(key, row);
       }
     }
@@ -3827,16 +3838,20 @@ async function productEditor(id = null) {
       : "Dit product heeft eigen keuzes. Koppel het aan een ander product om één gedeelde keuzeset te gebruiken.";
     if (unlink) unlink.hidden = !linkedOptionSetId;
   };
-  let preorderColors = Array.isArray(p.preorderColors) ? p.preorderColors.map((c, i) => ({ id: c.id || `fixed-${i}`, name: c.name || "", hex: c.hex || "#808080", grams: Number(c.grams) || 0 })) : [];
+  let preorderColors = Array.isArray(p.preorderColors) ? p.preorderColors.map((c, i) => ({ id: c.id || `fixed-${i}`, filamentId: c.filamentId || "", grams: Number(c.grams) || 0 })) : [];
   const preorderMode = $("#pPreorderColorMode"), preorderEditor = $("#pPreorderColorsEditor");
   const drawPreorderColors = () => {
     if (!preorderEditor) return;
-    preorderEditor.innerHTML = preorderMode.value !== "fixed" ? `<p class="hint">Klanten kiezen uit de actieve standaardkleuren in Filamentbeheer.</p>` : `<div class="fixed-preorder-colors">${preorderColors.map((c, i) => `<div class="choice-option-row" data-fixed-color="${i}"><input class="fixed-color-name" maxlength="50" placeholder="Kleurnaam" value="${safe(c.name)}"><input class="fixed-color-hex" type="color" value="${safe(validColorHex(c.hex) ? c.hex : "#808080")}" aria-label="Kleur"><input class="fixed-color-grams" type="number" min="0" max="100000" step="0.1" placeholder="Gram" value="${Number(c.grams) || 0}" aria-label="Gram per product"><button type="button" class="remove-item" data-fixed-remove="${i}">Verwijder</button></div>`).join("")}<button type="button" class="secondary" id="addFixedPreorderColor" ${preorderColors.length >= 10 ? "disabled" : ""}>+ Kleur toevoegen (${preorderColors.length}/10)</button></div>`;
-    preorderEditor.querySelectorAll(".fixed-color-name").forEach(el => el.oninput = () => preorderColors[Number(el.closest("[data-fixed-color]").dataset.fixedColor)].name = el.value);
-    preorderEditor.querySelectorAll(".fixed-color-hex").forEach(el => el.oninput = () => preorderColors[Number(el.closest("[data-fixed-color]").dataset.fixedColor)].hex = el.value);
-    preorderEditor.querySelectorAll(".fixed-color-grams").forEach(el => el.oninput = () => preorderColors[Number(el.closest("[data-fixed-color]").dataset.fixedColor)].grams = Number(el.value) || 0);
+    if (preorderMode.value !== "fixed") {
+      preorderEditor.innerHTML = `<p class="hint">Klanten kiezen een kleur uit de actieve kleuren in Filamentbeheer. Pre-orders gebruiken deze kleurregistratie, maar schrijven geen gram af.</p>`;
+      return;
+    }
+    const filaments = activeFilaments();
+    preorderEditor.innerHTML = `<div class="fixed-preorder-colors">${preorderColors.map((c, i) => `<div class="choice-option-row" data-fixed-color="${i}"><label>Filamentkleur uit Filamentbeheer<select class="fixed-color-filament" required><option value="">Kies bestaande filamentkleur…</option>${filaments.map(f => `<option value="${safe(f.id)}" ${c.filamentId === f.id ? "selected" : ""}>${safe(f.name)}${f.material ? ` · ${safe(f.material)}` : ""}</option>`).join("")}</select></label><label>Gram van deze kleur per product<input class="fixed-color-grams" type="number" min="0" max="100000" step="0.1" placeholder="Bijv. 35" value="${Number(c.grams) || 0}" aria-label="Gram per product"></label><button type="button" class="remove-item" data-fixed-remove="${i}">Verwijder</button></div>`).join("")}<button type="button" class="secondary" id="addFixedPreorderColor" ${preorderColors.length >= 10 ? "disabled" : ""}>+ Filamentkleur toevoegen (${preorderColors.length}/10)</button>${!filaments.length ? `<p class="hint">Voeg eerst kleuren toe via Filamentbeheer.</p>` : ""}</div>`;
+    preorderEditor.querySelectorAll(".fixed-color-filament").forEach(el => el.onchange = () => { preorderColors[Number(el.closest("[data-fixed-color]").dataset.fixedColor)].filamentId = el.value; });
+    preorderEditor.querySelectorAll(".fixed-color-grams").forEach(el => el.oninput = () => { preorderColors[Number(el.closest("[data-fixed-color]").dataset.fixedColor)].grams = Number(el.value) || 0; });
     preorderEditor.querySelectorAll("[data-fixed-remove]").forEach(el => el.onclick = () => { preorderColors.splice(Number(el.dataset.fixedRemove), 1); drawPreorderColors(); });
-    $("#addFixedPreorderColor")?.addEventListener("click", () => { if (preorderColors.length < 10) { preorderColors.push({ id: `fixed-${Date.now()}`, name: "", hex: "#808080", grams: 0 }); drawPreorderColors(); } });
+    $("#addFixedPreorderColor")?.addEventListener("click", () => { if (preorderColors.length < 10) { preorderColors.push({ id: `fixed-${Date.now()}`, filamentId: "", grams: 0 }); drawPreorderColors(); } });
   };
   preorderMode.onchange = drawPreorderColors; drawPreorderColors();
   drawImages(); drawGroups(); updateOptionLinkStatus();
@@ -3919,13 +3934,14 @@ async function productEditor(id = null) {
     const filamentGramsPerUnit = Number($("#pFilamentGrams").value || 0);
     if (!Number.isFinite(filamentGramsPerUnit) || filamentGramsPerUnit < 0 || filamentGramsPerUnit > 100000) return toast("Vul een geldig gramverbruik in (0 tot 100.000 gram).");
     if ($("#pPreorderColorMode").value === "fixed") {
-      if (!$("#pPreorderEnabled").checked) return toast("Vaste kleuren zijn in deze versie alleen beschikbaar wanneer pre-order aanstaat.");
-      if (!preorderColors.length || preorderColors.length > 10 || preorderColors.some(c => !String(c.name || "").trim() || !Number.isFinite(Number(c.grams)) || Number(c.grams) < 0)) return toast("Vul voor 1 tot 10 vaste kleuren een naam en geldig gramverbruik in.");
+      if (!$("#pPreorderEnabled").checked) return toast("Vaste kleuren zijn alleen beschikbaar wanneer pre-order aanstaat.");
+      if (!preorderColors.length || preorderColors.length > 10 || preorderColors.some(c => !c.filamentId || !state.filaments.some(f => f.id === c.filamentId && f.active !== false) || !Number.isFinite(Number(c.grams)) || Number(c.grams) < 0)) return toast("Kies voor 1 tot 10 vaste kleuren een bestaande actieve kleur uit Filamentbeheer en vul het gramverbruik in.");
+      if (new Set(preorderColors.map(c => c.filamentId)).size !== preorderColors.length) return toast("Elke vaste filamentkleur mag maar één keer worden toegevoegd.");
     }
     if ($("#pPreorderEnabled").checked && !$("#pPreorderStartDate").value) return toast("Vul de verwachte productiestartdatum voor de pre-order in.");
     const btn = $("#pSave"); btn.disabled = true; btn.textContent = "Opslaan…";
     const now = Date.now();
-    const data = { title: $("#pTitle").value.trim(), price, description: $("#pDescription").value.trim(), image: images[0] || "", images: images.slice(0, 3), model3d: model3d || null, arEnabled: !!model3d && $("#pAREnabled").checked, active: true, categoryId: $("#pCategory").value || null, soldOut: $("#pSoldOut").checked, filamentGramsPerUnit: Math.round(filamentGramsPerUnit * 10) / 10, preorderEnabled: $("#pPreorderEnabled").checked, preorderStartDate: $("#pPreorderStartDate").value || null, preorderFixedColors: $("#pPreorderColorMode").value === "fixed", preorderColors: $("#pPreorderColorMode").value === "fixed" ? preorderColors.map((c, i) => ({ id: c.id || `fixed-${i}`, name: String(c.name || "").trim(), hex: normalizeColorHex(c.hex) || "#808080", grams: Math.max(0, Number(c.grams) || 0) })).filter(c => c.name) : [], customTextEnabled, customTextLabel: customTextEnabled ? customTextLabel : "", stockTracked: null, stockQuantity: null, lowStockThreshold: null, optionSetId: linkedOptionSetId || null, optionGroups: linkedOptionSetId ? null : (optionGroups.length ? optionGroups : null), optionLabel: null, options: null, updatedAt: now };
+    const data = { title: $("#pTitle").value.trim(), price, description: $("#pDescription").value.trim(), image: images[0] || "", images: images.slice(0, 3), model3d: model3d || null, arEnabled: !!model3d && $("#pAREnabled").checked, active: true, categoryId: $("#pCategory").value || null, soldOut: $("#pSoldOut").checked, filamentGramsPerUnit: Math.round(filamentGramsPerUnit * 10) / 10, preorderEnabled: $("#pPreorderEnabled").checked, preorderStartDate: $("#pPreorderStartDate").value || null, preorderFixedColors: $("#pPreorderColorMode").value === "fixed", preorderColors: $("#pPreorderColorMode").value === "fixed" ? preorderColors.map((c, i) => ({ id: c.id || `fixed-${i}`, filamentId: c.filamentId, grams: Math.max(0, Number(c.grams) || 0) })).filter(c => c.filamentId) : [], customTextEnabled, customTextLabel: customTextEnabled ? customTextLabel : "", stockTracked: null, stockQuantity: null, lowStockThreshold: null, optionSetId: linkedOptionSetId || null, optionGroups: linkedOptionSetId ? null : (optionGroups.length ? optionGroups : null), optionLabel: null, options: null, updatedAt: now };
     try {
       const productId = draftProductId;
       const writes = Object.fromEntries(Object.entries(data).map(([key, value]) => [`products/${productId}/${key}`, value]));
